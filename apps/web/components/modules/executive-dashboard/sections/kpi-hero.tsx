@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 
 import type { KpiItem } from "../types";
@@ -58,7 +58,7 @@ export function KpiHero({ isLoading, kpis }: KpiHeroProps) {
               >
                 <Card className="h-full border border-outline-variant bg-surface-container text-on-surface transition hover:-translate-y-0.5">
                   <CardHeader className="flex flex-row items-center justify-between pb-2">
-                    <CardTitle className="text-xs font-headline font-semibold text-on-surface-variant uppercase tracking-wider">{kpi.label}</CardTitle>
+                    <p className="text-xs font-headline font-semibold text-on-surface-variant uppercase tracking-wider">{kpi.label}</p>
                     <KpiIcon className="h-4 w-4 text-primary" />
                   </CardHeader>
                   <CardContent>

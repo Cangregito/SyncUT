@@ -57,7 +57,7 @@ export function DonutChart({
         )}
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
           <span className="text-2xl font-black text-on-surface">{total}</span>
-          {centerLabel ? <span className="text-[10px] font-semibold uppercase tracking-wide text-on-surface-variant">{centerLabel}</span> : null}
+          {centerLabel ? <span className="text-xs font-semibold uppercase tracking-wide text-on-surface-variant">{centerLabel}</span> : null}
         </div>
       </div>
       <ul className="min-w-[10rem] flex-1 space-y-1.5 text-xs">

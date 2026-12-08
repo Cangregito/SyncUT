@@ -4,8 +4,11 @@ import type { Tables } from "@plataforma/types";
 
 import { DonutChart } from "@/components/charts/donut-chart";
 import { StackedBar } from "@/components/charts/stacked-bar";
+import { ActionFeedback } from "@/components/ui/action-feedback";
+import { finishAction } from "@/lib/action-feedback";
 import { requireProfile } from "@/lib/auth/session";
-import { hasPermission } from "@/lib/auth/roles";
+import { SubmitButton } from "@/components/forms/submit-button";
+import { hasPermission, ROLE_LABELS, toUserRole } from "@/lib/auth/roles";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 type Priority = Tables<"incidents">["priority"];
@@ -73,8 +76,32 @@ function getSlaState(dueAt: string | null, status: IncidentStatus) {
   return Date.parse(dueAt) < Date.now() ? "overdue" : "active";
 }
 
+const INCIDENT_PAGE_SIZE = 15;
+
+const auditEventLabels: Record<string, string> = {
+  created: "Registrada",
+  assigned: "Asignada",
+  status_changed: "Cambio de estado",
+  priority_changed: "Cambio de prioridad",
+  resolved: "Resuelta",
+  closed: "Cerrada",
+  comment_added: "Comentario",
+};
+
+const priorityChipClass: Record<Priority, string> = {
+  alta: "border-error/50 text-error",
+  media: "border-[var(--chart-amber)] text-on-surface",
+  baja: "border-outline-variant text-on-surface-variant",
+};
+
 function isUsefulText(value: string, minLength: number) {
   return value.trim().replace(/\s+/g, " ").length >= minLength;
+}
+
+// A7 (auditoria UX 2026-12-06): cada salida de estas acciones avisa que paso.
+// Antes terminaban con `return` en silencio y el formulario solo se vaciaba.
+function incidentFeedback(kind: "exito" | "error", message: string): Promise<never> {
+  return finishAction("/incidencias", kind, message);
 }
 
 async function createIncident(formData: FormData) {
@@ -82,7 +109,7 @@ async function createIncident(formData: FormData) {
 
   const profile = await requireProfile();
   if (profile.role !== "student") {
-    return;
+    await incidentFeedback("error", "Solo los alumnos pueden reportar incidencias.");
   }
 
   const supabase = await createSupabaseServerClient();
@@ -98,11 +125,20 @@ async function createIncident(formData: FormData) {
   const relatedTeacherId = String(formData.get("related_teacher_id") ?? "") || null;
   const relatedStudentId = String(formData.get("related_student_id") ?? "") || null;
 
-  if (!teamId || !isUsefulText(title, 5) || !isUsefulText(area, 3) || !isUsefulText(description, 15)) {
-    return;
+  if (!teamId) {
+    await incidentFeedback("error", "Primero debes unirte a un equipo tutorial para reportar una incidencia.");
+  }
+  if (!isUsefulText(title, 5)) {
+    await incidentFeedback("error", "Escribe un título de al menos 5 caracteres.");
+  }
+  if (!isUsefulText(area, 3)) {
+    await incidentFeedback("error", "Indica el área afectada (al menos 3 caracteres).");
+  }
+  if (!isUsefulText(description, 15)) {
+    await incidentFeedback("error", "Describe lo que pasó en al menos 15 caracteres; los espacios no cuentan.");
   }
 
-  const { data: incident } = await supabase
+  const { data: incident, error: insertError } = await supabase
     .from("incidents")
     .insert({
       reported_by: profile.id,
@@ -118,30 +154,34 @@ async function createIncident(formData: FormData) {
     .select("id")
     .single();
 
-  if (incident) {
-    await supabase.from("incident_audit_events").insert({
-      incident_id: incident.id,
-      actor_id: profile.id,
-      event_type: "created",
-      to_status: "abierta",
-      to_priority: priority,
-      note: "Incidencia registrada desde el portal.",
-    });
-    await supabase.rpc("emit_notification", {
-      p_user_id: profile.id,
-      p_event_type: "incident.created",
-      p_title: "Incidencia registrada",
-      p_body: `Tu reporte "${title}" fue registrado con prioridad ${priorityLabels[priority]}.`,
-      p_metadata: {
-        incident_id: incident.id,
-        priority,
-      },
-      p_triggered_by: profile.id,
-    });
+  if (insertError || !incident) {
+    console.error("createIncident", insertError);
+    await incidentFeedback("error", "No pudimos registrar la incidencia. Revisa los datos e intenta de nuevo.");
   }
+
+  await supabase.from("incident_audit_events").insert({
+    incident_id: incident!.id,
+    actor_id: profile.id,
+    event_type: "created",
+    to_status: "abierta",
+    to_priority: priority,
+    note: "Incidencia registrada desde el portal.",
+  });
+  await supabase.rpc("emit_notification", {
+    p_user_id: profile.id,
+    p_event_type: "incident.created",
+    p_title: "Incidencia registrada",
+    p_body: `Tu reporte "${title}" fue registrado con prioridad ${priorityLabels[priority]}.`,
+    p_metadata: {
+      incident_id: incident!.id,
+      priority,
+    },
+    p_triggered_by: profile.id,
+  });
 
   revalidatePath("/incidencias");
   revalidatePath("/dashboard");
+  await incidentFeedback("exito", `Incidencia "${title}" registrada con prioridad ${priorityLabels[priority].toLowerCase()}. Aparece en tu lista.`);
 }
 
 async function assignIncident(formData: FormData) {
@@ -149,15 +189,18 @@ async function assignIncident(formData: FormData) {
 
   const profile = await requireProfile();
   if (!hasPermission(profile.role, "incidents:assign")) {
-    return;
+    await incidentFeedback("error", "Tu rol no puede asignar incidencias.");
   }
 
   const supabase = await createSupabaseServerClient();
   const incidentId = String(formData.get("incident_id") ?? "");
   const assignedTo = String(formData.get("assigned_to") ?? "");
 
-  if (!incidentId || !assignedTo) {
-    return;
+  if (!incidentId) {
+    await incidentFeedback("error", "No encontramos la incidencia.");
+  }
+  if (!assignedTo) {
+    await incidentFeedback("error", "Elige a quién asignar la incidencia.");
   }
 
   const { data: incident } = await supabase
@@ -166,8 +209,11 @@ async function assignIncident(formData: FormData) {
     .eq("id", incidentId)
     .maybeSingle();
 
-  if (!incident || ["resuelta", "cerrada"].includes(incident.status)) {
-    return;
+  if (!incident) {
+    await incidentFeedback("error", "No encontramos la incidencia o ya no tienes acceso a ella.");
+  }
+  if (["resuelta", "cerrada"].includes(incident!.status)) {
+    await incidentFeedback("error", "La incidencia ya está resuelta o cerrada; no se puede reasignar.");
   }
 
   const { error } = await supabase
@@ -179,31 +225,35 @@ async function assignIncident(formData: FormData) {
     })
     .eq("id", incidentId);
 
-  if (!error) {
-    await supabase.from("incident_audit_events").insert({
-      incident_id: incidentId,
-      actor_id: profile.id,
-      event_type: "assigned",
-      from_status: "abierta",
-      to_status: "en_proceso",
-      assigned_to: assignedTo,
-      note: "Incidencia asignada para seguimiento.",
-    });
-
-    await supabase.rpc("emit_notification", {
-      p_user_id: assignedTo,
-      p_event_type: "incident.assigned",
-      p_title: "Incidencia asignada",
-      p_body: `Se te asignó el reporte "${incident.title}".`,
-      p_metadata: {
-        incident_id: incidentId,
-      },
-      p_triggered_by: profile.id,
-    });
+  if (error) {
+    console.error("assignIncident", error);
+    await incidentFeedback("error", "No pudimos asignar la incidencia. Intenta de nuevo.");
   }
+
+  await supabase.from("incident_audit_events").insert({
+    incident_id: incidentId,
+    actor_id: profile.id,
+    event_type: "assigned",
+    from_status: "abierta",
+    to_status: "en_proceso",
+    assigned_to: assignedTo,
+    note: "Incidencia asignada para seguimiento.",
+  });
+
+  await supabase.rpc("emit_notification", {
+    p_user_id: assignedTo,
+    p_event_type: "incident.assigned",
+    p_title: "Incidencia asignada",
+    p_body: `Se te asignó el reporte "${incident!.title}".`,
+    p_metadata: {
+      incident_id: incidentId,
+    },
+    p_triggered_by: profile.id,
+  });
 
   revalidatePath("/incidencias");
   revalidatePath("/dashboard");
+  await incidentFeedback("exito", `"${incident!.title}" quedó asignada y en proceso.`);
 }
 
 async function updateIncidentStatus(formData: FormData) {
@@ -216,8 +266,9 @@ async function updateIncidentStatus(formData: FormData) {
   const resolutionSummary = String(formData.get("resolution_summary") ?? "").trim();
 
   if (!id || !isIncidentStatus(status)) {
-    return;
+    await incidentFeedback("error", "Acción no válida para esta incidencia.");
   }
+  const nextStatus = status as IncidentStatus;
 
   const { data: incident } = await supabase
     .from("incidents")
@@ -226,11 +277,11 @@ async function updateIncidentStatus(formData: FormData) {
     .maybeSingle();
 
   if (!incident) {
-    return;
+    await incidentFeedback("error", "No encontramos la incidencia o ya no tienes acceso a ella.");
   }
 
-  if (["resuelta", "cerrada"].includes(incident.status)) {
-    return;
+  if (["resuelta", "cerrada"].includes(incident!.status)) {
+    await incidentFeedback("error", "La incidencia ya está resuelta o cerrada.");
   }
 
   const canResolveByPermission = hasPermission(profile.role, "incidents:resolve");
@@ -239,59 +290,63 @@ async function updateIncidentStatus(formData: FormData) {
         .from("tutorship_assignments")
         .select("id")
         .eq("tutor_id", profile.id)
-        .eq("student_id", incident.reported_by)
+        .eq("student_id", incident!.reported_by)
         .eq("status", "active")
         .maybeSingle()
     : { data: null };
-  const canCloseAsDirectTutor = profile.role === "tutor" && status === "cerrada" && Boolean(tutorAssignment);
+  const canCloseAsDirectTutor = profile.role === "tutor" && nextStatus === "cerrada" && Boolean(tutorAssignment);
 
   if (!canResolveByPermission && !canCloseAsDirectTutor) {
-    return;
+    await incidentFeedback("error", "Tu rol no puede cambiar esta incidencia a ese estado.");
   }
 
-  if (["resuelta", "cerrada"].includes(status) && !isUsefulText(resolutionSummary, 15)) {
-    return;
+  if (["resuelta", "cerrada"].includes(nextStatus) && !isUsefulText(resolutionSummary, 15)) {
+    await incidentFeedback("error", "Escribe un resumen de resolución de al menos 15 caracteres antes de resolver o cerrar.");
   }
 
   const { error } = await supabase
     .from("incidents")
     .update({
-      status,
+      status: nextStatus,
       updated_at: new Date().toISOString(),
-      resolved_at: ["resuelta", "cerrada"].includes(status) ? new Date().toISOString() : null,
-      closed_at: status === "cerrada" ? new Date().toISOString() : null,
-      resolution_summary: ["resuelta", "cerrada"].includes(status) ? resolutionSummary : null,
+      resolved_at: ["resuelta", "cerrada"].includes(nextStatus) ? new Date().toISOString() : null,
+      closed_at: nextStatus === "cerrada" ? new Date().toISOString() : null,
+      resolution_summary: ["resuelta", "cerrada"].includes(nextStatus) ? resolutionSummary : null,
     })
     .eq("id", id);
 
-  if (!error) {
-    await supabase.from("incident_audit_events").insert({
-      incident_id: id,
-      actor_id: profile.id,
-      event_type: status === "resuelta" ? "resolved" : status === "cerrada" ? "closed" : "status_changed",
-      from_status: incident.status,
-      to_status: status,
-      note: resolutionSummary || `Cambio de estado a ${statusLabels[status]}.`,
+  if (error) {
+    console.error("updateIncidentStatus", error);
+    await incidentFeedback("error", "No pudimos actualizar la incidencia. Intenta de nuevo.");
+  }
+
+  await supabase.from("incident_audit_events").insert({
+    incident_id: id,
+    actor_id: profile.id,
+    event_type: nextStatus === "resuelta" ? "resolved" : nextStatus === "cerrada" ? "closed" : "status_changed",
+    from_status: incident!.status,
+    to_status: nextStatus,
+    note: resolutionSummary || `Cambio de estado a ${statusLabels[nextStatus]}.`,
+  });
+  const targetUserId = profile.id === incident!.reported_by ? incident!.assigned_to : incident!.reported_by;
+  if (targetUserId) {
+    await supabase.rpc("emit_notification", {
+      p_user_id: targetUserId,
+      p_event_type: nextStatus === "resuelta" ? "incident.resolved" : nextStatus === "cerrada" ? "incident.closed" : "incident.status_changed",
+      p_title: `Incidencia ${statusLabels[nextStatus].toLowerCase()}`,
+      p_body: `El reporte "${incident!.title}" cambió a ${statusLabels[nextStatus]}.`,
+      p_metadata: {
+        incident_id: id,
+        from_status: incident!.status,
+        to_status: nextStatus,
+      },
+      p_triggered_by: profile.id,
     });
-    const targetUserId = profile.id === incident.reported_by ? incident.assigned_to : incident.reported_by;
-    if (targetUserId) {
-      await supabase.rpc("emit_notification", {
-        p_user_id: targetUserId,
-        p_event_type: status === "resuelta" ? "incident.resolved" : status === "cerrada" ? "incident.closed" : "incident.status_changed",
-        p_title: `Incidencia ${statusLabels[status].toLowerCase()}`,
-        p_body: `El reporte "${incident.title}" cambió a ${statusLabels[status]}.`,
-        p_metadata: {
-          incident_id: id,
-          from_status: incident.status,
-          to_status: status,
-        },
-        p_triggered_by: profile.id,
-      });
-    }
   }
 
   revalidatePath("/incidencias");
   revalidatePath("/dashboard");
+  await incidentFeedback("exito", `"${incident!.title}" ahora está ${statusLabels[nextStatus].toLowerCase()}.`);
 }
 
 async function createIncidentComment(formData: FormData) {
@@ -302,13 +357,16 @@ async function createIncidentComment(formData: FormData) {
   const incidentId = String(formData.get("incident_id") ?? "");
   const comment = String(formData.get("comment") ?? "").trim();
 
-  if (!incidentId || !comment) {
-    return;
+  if (!incidentId) {
+    await incidentFeedback("error", "No encontramos la incidencia.");
+  }
+  if (!comment) {
+    await incidentFeedback("error", "Escribe el comentario antes de enviarlo.");
   }
 
   const { data: visibleIncident } = await supabase
     .from("incidents")
-    .select("reported_by, assigned_to")
+    .select("reported_by, assigned_to, title")
     .eq("id", incidentId)
     .maybeSingle();
 
@@ -319,7 +377,7 @@ async function createIncidentComment(formData: FormData) {
       hasPermission(profile.role, "incidents:resolve"));
 
   if (!canComment) {
-    return;
+    await incidentFeedback("error", "No puedes comentar en esta incidencia.");
   }
 
   const { error } = await supabase.from("incident_comments").insert({
@@ -328,46 +386,43 @@ async function createIncidentComment(formData: FormData) {
     comment,
   });
 
-  if (!error) {
-    await supabase.from("incident_audit_events").insert({
-      incident_id: incidentId,
-      actor_id: profile.id,
-      event_type: "comment_added",
-      note: comment,
+  if (error) {
+    console.error("createIncidentComment", error);
+    await incidentFeedback("error", "No pudimos guardar el comentario. Intenta de nuevo.");
+  }
+
+  await supabase.from("incident_audit_events").insert({
+    incident_id: incidentId,
+    actor_id: profile.id,
+    event_type: "comment_added",
+    note: comment,
+  });
+
+  const targetUserId = profile.id === visibleIncident!.reported_by
+    ? visibleIncident!.assigned_to
+    : visibleIncident!.reported_by;
+
+  if (targetUserId) {
+    await supabase.rpc("emit_notification", {
+      p_user_id: targetUserId,
+      p_event_type: "incident.comment_added",
+      p_title: "Nuevo comentario en incidencia",
+      p_body: `Se agregó seguimiento al reporte "${visibleIncident!.title}".`,
+      p_metadata: {
+        incident_id: incidentId,
+      },
+      p_triggered_by: profile.id,
     });
-    const { data: incident } = await supabase
-      .from("incidents")
-      .select("reported_by, assigned_to, title")
-      .eq("id", incidentId)
-      .maybeSingle();
-
-    const targetUserId = incident
-      ? profile.id === incident.reported_by
-        ? incident.assigned_to
-        : incident.reported_by
-      : null;
-
-    if (targetUserId) {
-      await supabase.rpc("emit_notification", {
-        p_user_id: targetUserId,
-        p_event_type: "incident.comment_added",
-        p_title: "Nuevo comentario en incidencia",
-        p_body: `Se agregó seguimiento al reporte "${incident?.title ?? "Incidencia"}".`,
-        p_metadata: {
-          incident_id: incidentId,
-        },
-        p_triggered_by: profile.id,
-      });
-    }
   }
 
   revalidatePath("/incidencias");
+  await incidentFeedback("exito", "Comentario agregado al seguimiento.");
 }
 
 export default async function IncidenciasPage({
   searchParams,
 }: {
-  searchParams: Promise<{ priority?: string; status?: string; sla?: string }>;
+  searchParams: Promise<{ priority?: string; status?: string; sla?: string; pagina?: string; exito?: string; error?: string; aviso?: string }>;
 }) {
   const profile = await requireProfile();
   if (profile.role === "teacher") redirect("/docente");
@@ -407,25 +462,63 @@ export default async function IncidenciasPage({
       assignee:profiles!incidents_assigned_to_fkey(full_name,email),
       related_teacher:profiles!incidents_related_teacher_id_fkey(full_name,email),
       related_student:profiles!incidents_related_student_id_fkey(full_name,email)
-    `)
-    .order("created_at", { ascending: false })
-    // A3 - la consulta no tenia limite: una bandeja grande generaba una pagina
-    // de decenas de miles de pixeles. El historial completo se consulta filtrando.
-    .limit(50);
+    `, { count: "exact" })
+    .order("created_at", { ascending: false });
 
-  if (isPriority(params.priority)) {
-    query = query.eq("priority", params.priority);
+  // A2 (auditoria UX 2026-12-06): la lista se cortaba en 50 sin avisar y "SLA
+  // vencido" se filtraba despues del corte. Ahora todo filtra en la base y se
+  // pagina.
+  const nowIso = new Date().toISOString();
+  const filters = {
+    priority: isPriority(params.priority) ? params.priority : undefined,
+    status: isIncidentStatus(params.status) ? params.status : undefined,
+    sla: params.sla === "vencidas" ? "vencidas" : undefined,
+  };
+
+  if (filters.priority) {
+    query = query.eq("priority", filters.priority);
   }
 
-  if (isIncidentStatus(params.status)) {
-    query = query.eq("status", params.status);
+  if (filters.status) {
+    query = query.eq("status", filters.status);
   }
 
-  const { data, error } = await query;
-  let incidents = (data ?? []) as unknown as IncidentRow[];
-  if (params.sla === "vencidas") {
-    incidents = incidents.filter((incident) => getSlaState(incident.sla_due_at, incident.status) === "overdue");
+  if (filters.sla) {
+    query = query.in("status", ["abierta", "en_proceso"]).lt("sla_due_at", nowIso);
   }
+
+  const requestedPage = Math.max(1, Number.parseInt(params.pagina ?? "1", 10) || 1);
+  const { data, error, count } = await query.range(
+    (requestedPage - 1) * INCIDENT_PAGE_SIZE,
+    requestedPage * INCIDENT_PAGE_SIZE - 1,
+  );
+  // Pasado el final, PostgREST responde 416 (PGRST103) sin conteo; el total
+  // viene en el detalle ("... there are only N rows").
+  const pastLastPage = error?.code === "PGRST103";
+  const totalIncidents = pastLastPage
+    ? Number(/only (\d+) rows/.exec(error?.details ?? "")?.[1] ?? 0)
+    : count ?? 0;
+  const totalPages = Math.max(1, Math.ceil(totalIncidents / INCIDENT_PAGE_SIZE));
+  const currentPage = Math.min(requestedPage, totalPages);
+  if (pastLastPage || (totalIncidents > 0 && requestedPage > totalPages)) {
+    // Al resolver lo ultimo de la ultima pagina, esa pagina deja de existir:
+    // se va a la ultima que si existe, conservando el aviso de la accion.
+    const next = new URLSearchParams(
+      Object.entries(params).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+    );
+    next.set("pagina", String(totalPages));
+    redirect(`/incidencias?${next.toString()}`);
+  }
+  const incidents = (data ?? []) as unknown as IncidentRow[];
+
+  const filterHref = (changes: Partial<Record<"priority" | "status" | "sla" | "pagina", string | undefined>>) => {
+    const next = new URLSearchParams();
+    const merged = { ...filters, pagina: undefined as string | undefined, ...changes };
+    for (const [key, value] of Object.entries(merged)) if (value) next.set(key, value);
+    const qs = next.toString();
+    return `/incidencias${qs ? `?${qs}` : ""}#lista`;
+  };
+  const hasFilters = Boolean(filters.priority || filters.status || filters.sla);
   const { data: commentsData } = incidents.length
     ? await supabase
         .from("incident_comments")
@@ -503,95 +596,453 @@ export default async function IncidenciasPage({
     acc.set(event.incident_id, current);
     return acc;
   }, new Map());
-  // Panorama independiente de los filtros y del limite de la lista: misma
-  // logica que /api/incidencias/metrics, calculada aqui para no pedirla al cliente.
-  const { data: metricRows } = await supabase
-    .from("incidents")
-    .select("priority, status, created_at")
-    .order("created_at", { ascending: false })
-    .limit(500);
-  const metrics = (metricRows ?? []) as Array<{ priority: Priority; status: IncidentStatus; created_at: string }>;
-  const isActive = (row: { status: IncidentStatus }) => ["abierta", "en_proceso"].includes(row.status);
+  // A3 (auditoria UX 2026-12-06): contadores y graficas contaban fuentes
+  // distintas (la lista de 50 y una muestra de 500). Ahora todo sale de
+  // incident_metrics(), que agrega en la base con el mismo alcance RLS que la
+  // lista y sin depender de los filtros ni de la pagina.
+  const { data: metricRows, error: metricsError } = await supabase.rpc("incident_metrics");
+  if (metricsError) console.error("Unable to load incident metrics", metricsError);
+  const metrics = (metricRows ?? []).map((row) => ({
+    priority: row.priority,
+    status: row.status,
+    total: Number(row.total),
+    overdue: Number(row.overdue),
+    ages: [row.age_under_2d, row.age_2_to_7d, row.age_7_to_14d, row.age_over_14d].map(Number),
+  }));
+  const isActive = (row: { status: IncidentStatus }) => row.status === "abierta" || row.status === "en_proceso";
+  const sumWhere = (predicate: (row: (typeof metrics)[number]) => boolean) =>
+    metrics.filter(predicate).reduce((total, row) => total + row.total, 0);
+  const activeCount = sumWhere(isActive);
+  const overdueCount = metrics.reduce((total, row) => total + row.overdue, 0);
+  const finishedCount = sumWhere((row) => !isActive(row));
+  const scopeTotal = activeCount + finishedCount;
   const semaphore = [
-    { label: "Alta · activas", value: metrics.filter((row) => isActive(row) && row.priority === "alta").length, color: "var(--error)" },
-    { label: "Media · activas", value: metrics.filter((row) => isActive(row) && row.priority === "media").length, color: "var(--chart-amber)" },
-    { label: "Baja · activas", value: metrics.filter((row) => isActive(row) && row.priority === "baja").length, color: "var(--chart-sky)" },
-    { label: "Resueltas / cerradas", value: metrics.filter((row) => !isActive(row)).length, color: "var(--tertiary)" },
+    { label: "Alta · activas", value: sumWhere((row) => isActive(row) && row.priority === "alta"), color: "var(--error)" },
+    { label: "Media · activas", value: sumWhere((row) => isActive(row) && row.priority === "media"), color: "var(--chart-amber)" },
+    { label: "Baja · activas", value: sumWhere((row) => isActive(row) && row.priority === "baja"), color: "var(--chart-sky)" },
+    { label: "Resueltas / cerradas", value: finishedCount, color: "var(--tertiary)" },
   ];
   const statusSegments = (priority: Priority) => [
-    { label: "Abierta", value: metrics.filter((row) => row.priority === priority && row.status === "abierta").length, color: "var(--error)" },
-    { label: "En proceso", value: metrics.filter((row) => row.priority === priority && row.status === "en_proceso").length, color: "var(--chart-amber)" },
-    { label: "Resuelta", value: metrics.filter((row) => row.priority === priority && row.status === "resuelta").length, color: "var(--tertiary)" },
-    { label: "Cerrada", value: metrics.filter((row) => row.priority === priority && row.status === "cerrada").length, color: "var(--secondary)" },
+    { label: "Abierta", value: sumWhere((row) => row.priority === priority && row.status === "abierta"), color: "var(--error)" },
+    { label: "En proceso", value: sumWhere((row) => row.priority === priority && row.status === "en_proceso"), color: "var(--chart-amber)" },
+    { label: "Resuelta", value: sumWhere((row) => row.priority === priority && row.status === "resuelta"), color: "var(--tertiary)" },
+    { label: "Cerrada", value: sumWhere((row) => row.priority === priority && row.status === "cerrada"), color: "var(--secondary)" },
   ];
-  const nowMs = Date.parse(new Date().toISOString());
-  const ageBuckets = [
-    { label: "Menos de 2 días", min: 0, max: 2 },
-    { label: "2 a 7 días", min: 2, max: 7 },
-    { label: "7 a 14 días", min: 7, max: 14 },
-    { label: "Más de 14 días", min: 14, max: Infinity },
-  ].map((bucket) => ({
-    ...bucket,
-    value: metrics.filter((row) => {
-      if (!isActive(row)) return false;
-      const days = (nowMs - Date.parse(row.created_at)) / 86_400_000;
-      return days >= bucket.min && days < bucket.max;
-    }).length,
+  const ageBuckets = ["Menos de 2 días", "2 a 7 días", "7 a 14 días", "Más de 14 días"].map((label, index) => ({
+    label,
+    value: metrics.filter(isActive).reduce((total, row) => total + row.ages[index], 0),
   }));
   const ageMax = Math.max(1, ...ageBuckets.map((bucket) => bucket.value));
-
-  const activeCount = incidents.filter((incident) => ["abierta", "en_proceso"].includes(incident.status)).length;
-  const overdueCount = incidents.filter((incident) => getSlaState(incident.sla_due_at, incident.status) === "overdue").length;
+  const metricsScope =
+    profile.role === "student"
+      ? "Tus reportes"
+      : profile.role === "admin"
+        ? "Todas las incidencias de la plataforma"
+        : "Incidencias de tus equipos y las asignadas a ti";
 
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-6">
+      <ActionFeedback exito={params.exito} error={params.error} aviso={params.aviso} />
       <header>
         <p className="text-xs font-semibold uppercase tracking-wider text-primary">Reportes y seguimiento</p>
         <h1 className="mt-2 text-2xl md:text-3xl font-headline font-bold text-on-surface">
-          Buzon de Incidencias
+          Buzón de Incidencias
         </h1>
         <p className="mt-2 text-sm text-on-surface-variant">
-          Reportes guardados en `public.incidents` con semaforo por prioridad.
+          Cada reporte lleva un semáforo según su prioridad y un plazo de atención.
         </p>
       </header>
 
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <div className="rounded-lg border border-outline-variant bg-surface-container p-5">
-          <p className="text-xs uppercase text-on-surface-variant">Activas</p>
-          <p className="mt-2 text-3xl font-bold text-on-surface">{activeCount}</p>
+      {/* A1 (auditoria UX 2026-12-06): sin columna base la pista crecia con la
+          opcion mas larga del select y la pagina medía 462 px en un celular. */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]">
+        {canCreateIncident ? (
+        <form id="nuevo-reporte" action={createIncident} className="min-w-0 scroll-mt-20 rounded-lg border border-outline-variant bg-surface-container p-5">
+          <h2 className="text-sm font-semibold uppercase text-on-surface-variant">Nuevo reporte</h2>
+          {!studentMembership ? <p className="mt-4 rounded border border-error/40 bg-error-container p-3 text-sm text-on-error-container">Primero debes unirte a un equipo tutorial para registrar una incidencia.</p> : <><input type="hidden" name="team_id" value={studentMembership.team_id}/><p className="mt-3 rounded border border-outline-variant bg-surface p-3 text-xs text-on-surface-variant">Equipo: <b className="text-on-surface">{studentMembership.team.name}</b></p></>}
+          <div className="mt-4 space-y-3">
+            <label className="block text-xs font-medium text-on-surface-variant">
+              Título
+              <input name="title" required minLength={5} maxLength={120} className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" />
+            </label>
+            <label className="block text-xs font-medium text-on-surface-variant">
+              Área afectada
+              <input name="area" required minLength={3} maxLength={120} className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" />
+            </label>
+            <label className="block text-xs font-medium text-on-surface-variant">
+              Categoría
+              <select name="category" className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface">
+                <option value="academica">Académica</option>
+                <option value="tecnica">Técnica</option>
+                <option value="administrativa">Administrativa</option>
+                <option value="bienestar">Bienestar</option>
+                <option value="seguridad">Seguridad</option>
+              </select>
+            </label>
+            {/* A8 (auditoria UX 2026-12-06): "Alta" era la primera opcion y todo
+                reporte que no la cambiaba entraba como urgente. */}
+            <label className="block text-xs font-medium text-on-surface-variant">
+              Prioridad
+              <select name="priority" defaultValue="media" aria-describedby="priority-help" className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface">
+                <option value="baja">Baja: puede esperar</option>
+                <option value="media">Media: necesita atención esta semana</option>
+                <option value="alta">Alta: riesgo o te impide continuar</option>
+              </select>
+              <span id="priority-help" className="mt-1 block text-xs">Usa Alta solo si hay riesgo para alguien o no puedes seguir con tus clases.</span>
+            </label>
+            <label className="block text-xs font-medium text-on-surface-variant">
+              Docente relacionado (opcional)
+              <select name="related_teacher_id" disabled={!studentMembership} className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface disabled:opacity-50"><option value="">Ningún docente / No aplica</option>{linkedTeachers.filter((item)=>item.team_id===studentMembership?.team_id).map((item)=><option key={item.teacher_id} value={item.teacher_id}>{item.full_name ?? item.email}</option>)}</select>
+              <span className="mt-1 block text-xs">Solo aparecen docentes vinculados por el tutor a tu equipo.</span>
+            </label>
+            <label className="block text-xs font-medium text-on-surface-variant">
+              Alumno relacionado (opcional)
+              <select name="related_student_id" disabled={!studentMembership} className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface disabled:opacity-50"><option value="">Ningún alumno / No aplica</option>{relatedStudents.map((item)=><option key={item.student_id} value={item.student_id}>{item.student?.profile?.full_name ?? item.student?.profile?.email}</option>)}</select>
+              <span className="mt-1 block text-xs">Solo aparecen alumnos activos del mismo equipo.</span>
+            </label>
+            <label className="block text-xs font-medium text-on-surface-variant">
+              Descripción
+              <textarea name="description" required minLength={15} rows={4} className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" />
+            </label>
+          </div>
+          <button type="submit" disabled={!studentMembership} className="mt-4 w-full rounded bg-primary-container px-4 py-2 text-sm font-semibold text-on-primary-container hover:bg-primary disabled:opacity-50">
+            Reportar incidencia
+          </button>
+        </form>
+        ) : (
+          <section className="min-w-0 rounded-lg border border-outline-variant bg-surface-container p-5">
+            <h2 className="text-sm font-semibold uppercase text-on-surface-variant">Rol en incidencias</h2>
+            <p className="mt-3 text-sm text-on-surface-variant">
+              {profile.role === "tutor"
+                ? "Asigna responsables, da seguimiento tutorial y a los plazos, y resuelve incidencias institucionales de sus alumnos."
+                : "Supervisa la bitacora completa y puede cerrar casos críticos."}
+            </p>
+          </section>
+        )}
+
+        <section id="lista" aria-labelledby="lista-titulo" className="min-w-0 scroll-mt-20 rounded-lg border border-outline-variant bg-surface-container p-5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 id="lista-titulo" className="text-sm font-semibold uppercase text-on-surface-variant">Incidencias visibles</h2>
+            <p className="text-xs text-on-surface-variant" aria-live="polite">
+              {totalIncidents === 0
+                ? "Sin resultados"
+                : `${(currentPage - 1) * INCIDENT_PAGE_SIZE + 1}–${Math.min(currentPage * INCIDENT_PAGE_SIZE, totalIncidents)} de ${totalIncidents}`}
+            </p>
+          </div>
+
+          {/* A2: los filtros no marcaban cual estaba activo ni se podian combinar. */}
+          <nav aria-label="Filtrar incidencias" className="mt-3 space-y-2">
+            <div className="flex flex-wrap gap-2 text-xs">
+              {([
+                ["Todas", undefined],
+                ["Abiertas", "abierta"],
+                ["En proceso", "en_proceso"],
+                ["Resueltas", "resuelta"],
+                ["Cerradas", "cerrada"],
+              ] as const).map(([label, value]) => {
+                const active = filters.status === value;
+                return (
+                  <a
+                    key={label}
+                    href={filterHref({ status: value })}
+                    aria-current={active ? "true" : undefined}
+                    className={`inline-flex min-h-11 items-center rounded-full border px-4 font-semibold ${active ? "border-primary bg-primary-container text-on-primary-container" : "border-outline-variant text-on-surface-variant hover:border-primary"}`}
+                  >
+                    {label}
+                  </a>
+                );
+              })}
+            </div>
+            <div className="flex flex-wrap gap-2 text-xs">
+              {([
+                ["Fuera de plazo", "sla", "vencidas"],
+                ["Prioridad alta", "priority", "alta"],
+              ] as const).map(([label, key, value]) => {
+                const active = filters[key] === value;
+                return (
+                  <a
+                    key={label}
+                    href={filterHref({ [key]: active ? undefined : value })}
+                    aria-current={active ? "true" : undefined}
+                    className={`inline-flex min-h-11 items-center gap-1 rounded-full border px-4 font-semibold ${active ? "border-error bg-error-container text-on-error-container" : "border-error/50 text-error hover:border-error"}`}
+                  >
+                    {active ? <span aria-hidden="true" className="material-symbols-outlined text-[16px]">check</span> : null}
+                    {label}
+                  </a>
+                );
+              })}
+              {hasFilters ? (
+                <a href="/incidencias#lista" className="inline-flex min-h-11 items-center px-2 font-semibold text-primary underline underline-offset-2">
+                  Quitar filtros
+                </a>
+              ) : null}
+            </div>
+          </nav>
+
+          {error ? (
+            <p className="mt-4 rounded border border-error/40 bg-error-container/20 p-3 text-sm text-on-error-container">
+              No se pudieron cargar las incidencias. Actualiza la página en unos segundos.
+            </p>
+          ) : null}
+
+          <div className="mt-4 space-y-3">
+            {incidents.length === 0 && !error ? (
+              <p className="rounded border border-outline-variant bg-surface p-4 text-sm text-on-surface-variant">
+                {hasFilters ? "No hay incidencias con estos filtros." : "No hay incidencias visibles."}
+              </p>
+            ) : null}
+
+            {incidents.map((item) => {
+              const incidentComments = commentsByIncident.get(item.id) ?? [];
+              const incidentAudit = auditByIncident.get(item.id) ?? [];
+              const slaState = getSlaState(item.sla_due_at, item.status);
+              const isFinalStatus = item.status === "resuelta" || item.status === "cerrada";
+              const canManage = !isFinalStatus && (canAssignIncident || canResolveIncident || directTutorStudentIds.has(item.reported_by));
+              const canComment = !isFinalStatus && (canCommentIncident || item.reported_by === profile.id);
+              return (
+                <article key={item.id} className="min-w-0 rounded border border-outline-variant bg-surface p-4">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase">
+                    <span className={`rounded border px-2 py-0.5 ${priorityChipClass[item.priority]}`}>{priorityLabels[item.priority]}</span>
+                    <span className="rounded bg-surface-container-highest px-2 py-0.5 text-primary">{statusLabels[item.status]}</span>
+                    {slaState === "overdue" ? <span className="rounded bg-error-container px-2 py-0.5 text-on-error-container">Fuera de plazo</span> : null}
+                  </div>
+                  <h3 className="mt-2 text-sm font-semibold text-on-surface [overflow-wrap:anywhere]">{item.title}</h3>
+                  <p className="mt-1 text-xs text-on-surface-variant">
+                    {item.area} · {categoryLabels[item.category ?? "academica"]} · {item.created_at ? new Date(item.created_at).toLocaleDateString("es-MX", { day: "numeric", month: "short", year: "numeric" }) : "Sin fecha"}
+                  </p>
+                  <p className="mt-1 text-xs text-on-surface-variant">
+                    Reporta: {item.reporter?.full_name ?? item.reporter?.email ?? "Personal del equipo"}
+                    {item.assignee ? ` · Responsable: ${item.assignee.full_name ?? item.assignee.email}` : " · Sin responsable"}
+                  </p>
+                  {item.related_teacher || item.related_student ? (
+                    <p className="mt-1 text-xs text-primary">
+                      {item.related_teacher ? `Docente relacionado: ${item.related_teacher.full_name ?? item.related_teacher.email}` : ""}
+                      {item.related_teacher && item.related_student ? " · " : ""}
+                      {item.related_student ? `Alumno relacionado: ${item.related_student.full_name ?? item.related_student.email}` : ""}
+                    </p>
+                  ) : null}
+                  <p className="mt-3 text-sm text-on-surface-variant [overflow-wrap:anywhere]">{item.description}</p>
+                  {item.resolution_summary ? (
+                    <p className="mt-3 rounded border border-primary/40 bg-primary-container/10 p-3 text-sm text-on-surface-variant">
+                      Resolución: {item.resolution_summary}
+                    </p>
+                  ) : null}
+                  {isFinalStatus ? (
+                    <p className="mt-3 flex items-center gap-2 text-sm font-semibold text-on-surface-variant">
+                      <span aria-hidden="true" className="material-symbols-outlined text-[18px] text-tertiary">task_alt</span>
+                      Caso {item.status === "cerrada" ? "cerrado" : "resuelto"}.
+                    </p>
+                  ) : null}
+
+                  {/* A2: asignar, estado, resolucion, comentario y bitacora iban
+                      abiertos en cada tarjeta (42 pantallas para el tutor). */}
+                  {canManage ? (
+                    <details className="group mt-4 rounded border border-primary/40 bg-surface-container">
+                      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-3 text-sm font-semibold text-primary">
+                        Gestionar incidencia
+                        <span aria-hidden="true" className="material-symbols-outlined text-[20px] transition-transform group-open:rotate-180">expand_more</span>
+                      </summary>
+                      <div className="space-y-4 border-t border-outline-variant p-3">
+                        {canAssignIncident ? (
+                          <form action={assignIncident} className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                            <input type="hidden" name="incident_id" value={item.id} />
+                            <label className="min-w-0 flex-1 text-xs font-medium text-on-surface-variant">
+                              Responsable
+                              <select name="assigned_to" required className="mt-1 w-full min-w-0 rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" defaultValue={item.assigned_to ?? ""}>
+                                <option value="">Elige a una persona</option>
+                                {staff.map((member) => (
+                                  <option key={member.id} value={member.id}>
+                                    {member.full_name || member.email} · {ROLE_LABELS[toUserRole(member.role)]}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <SubmitButton className="min-h-11 rounded border border-primary px-4 text-sm font-semibold text-primary" pendingLabel="Asignando...">
+                              Asignar
+                            </SubmitButton>
+                          </form>
+                        ) : null}
+                        {canResolveIncident && item.status === "abierta" ? (
+                          <form action={updateIncidentStatus}>
+                            <input type="hidden" name="id" value={item.id} />
+                            <SubmitButton name="status" value="en_proceso" className="min-h-11 rounded border border-outline-variant px-4 text-sm font-semibold text-on-surface-variant" pendingLabel="Guardando...">
+                              Marcar en proceso
+                            </SubmitButton>
+                          </form>
+                        ) : null}
+                        <form action={updateIncidentStatus} className="flex flex-col gap-2">
+                          <input type="hidden" name="id" value={item.id} />
+                          <label className="text-xs font-medium text-on-surface-variant">
+                            Resumen de resolución
+                            <textarea
+                              name="resolution_summary"
+                              required
+                              minLength={15}
+                              rows={3}
+                              placeholder="Qué se hizo para atender el caso (mínimo 15 caracteres)"
+                              className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface"
+                            />
+                          </label>
+                          <div className="flex flex-wrap gap-2">
+                            {canResolveIncident ? (
+                              <SubmitButton name="status" value="resuelta" className="min-h-11 rounded bg-primary-container px-4 text-sm font-semibold text-on-primary-container" pendingLabel="Guardando...">
+                                Resolver
+                              </SubmitButton>
+                            ) : null}
+                            <SubmitButton name="status" value="cerrada" className="min-h-11 rounded border border-outline px-4 text-sm font-semibold text-on-surface-variant" pendingLabel="Guardando...">
+                              Cerrar
+                            </SubmitButton>
+                          </div>
+                        </form>
+                      </div>
+                    </details>
+                  ) : null}
+
+                  {incidentComments.length > 0 || canComment ? (
+                    <details className="group mt-3 rounded border border-outline-variant bg-surface-container">
+                      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-3 text-sm font-semibold text-on-surface">
+                        Seguimiento ({incidentComments.length})
+                        <span aria-hidden="true" className="material-symbols-outlined text-[20px] transition-transform group-open:rotate-180">expand_more</span>
+                      </summary>
+                      <div className="space-y-3 border-t border-outline-variant p-3">
+                        {incidentComments.length === 0 ? (
+                          <p className="text-xs text-on-surface-variant">Aún no hay comentarios.</p>
+                        ) : (
+                          incidentComments.map((comment) => (
+                            <div key={comment.id} className="border-t border-outline-variant pt-2 first:border-t-0 first:pt-0">
+                              <p className="text-sm text-on-surface-variant [overflow-wrap:anywhere]">{comment.comment}</p>
+                              <p className="mt-1 text-xs text-on-surface-variant">
+                                {comment.author?.full_name ?? comment.author?.email ?? "Personal del equipo"}
+                                {comment.created_at ? ` · ${new Date(comment.created_at).toLocaleString("es-MX")}` : ""}
+                              </p>
+                            </div>
+                          ))
+                        )}
+                        {canComment ? (
+                          <form action={createIncidentComment} className="flex flex-col gap-2 sm:flex-row">
+                            <input type="hidden" name="incident_id" value={item.id} />
+                            <label className="sr-only" htmlFor={`comment-${item.id}`}>Comentario de seguimiento</label>
+                            <input
+                              id={`comment-${item.id}`}
+                              name="comment"
+                              required
+                              placeholder="Agregar comentario de seguimiento"
+                              className="min-w-0 flex-1 rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface"
+                            />
+                            <SubmitButton className="min-h-11 rounded border border-primary px-4 text-sm font-semibold text-primary" pendingLabel="Enviando...">
+                              Comentar
+                            </SubmitButton>
+                          </form>
+                        ) : null}
+                      </div>
+                    </details>
+                  ) : null}
+
+                  {incidentAudit.length > 0 ? (
+                    <details className="group mt-3 rounded border border-outline-variant bg-surface-container">
+                      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-3 text-sm font-semibold text-on-surface-variant">
+                        Bitácora ({incidentAudit.length})
+                        <span aria-hidden="true" className="material-symbols-outlined text-[20px] transition-transform group-open:rotate-180">expand_more</span>
+                      </summary>
+                      <div className="space-y-2 border-t border-outline-variant p-3">
+                        {incidentAudit.map((event) => (
+                          <div key={event.id} className="border-t border-outline-variant pt-2 first:border-t-0 first:pt-0">
+                            <p className="text-xs text-on-surface-variant">
+                              {auditEventLabels[event.event_type] ?? "Actualización"}
+                              {event.from_status && event.to_status ? ` · ${statusLabels[event.from_status]} → ${statusLabels[event.to_status]}` : ""}
+                              {event.assignee ? ` · asignada a ${event.assignee.full_name ?? event.assignee.email}` : ""}
+                            </p>
+                            {event.note ? <p className="mt-1 text-sm text-on-surface-variant [overflow-wrap:anywhere]">{event.note}</p> : null}
+                            <p className="mt-1 text-xs text-on-surface-variant">
+                              {event.actor?.full_name ?? event.actor?.email ?? "Sistema"}
+                              {event.created_at ? ` · ${new Date(event.created_at).toLocaleString("es-MX")}` : ""}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  ) : null}
+                </article>
+              );
+            })}
+          </div>
+
+          {totalPages > 1 ? (
+            <nav aria-label="Paginación de incidencias" className="mt-4 flex flex-wrap items-center justify-between gap-3">
+              <a
+                href={filterHref({ pagina: String(Math.max(1, currentPage - 1)) })}
+                aria-disabled={currentPage === 1}
+                tabIndex={currentPage === 1 ? -1 : undefined}
+                className={`inline-flex min-h-11 items-center rounded border px-4 text-sm font-semibold ${currentPage === 1 ? "pointer-events-none border-outline-variant/40 text-on-surface-variant/40" : "border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary"}`}
+              >
+                Anteriores
+              </a>
+              <span className="text-xs text-on-surface-variant">Página {currentPage} de {totalPages}</span>
+              <a
+                href={filterHref({ pagina: String(Math.min(totalPages, currentPage + 1)) })}
+                aria-disabled={currentPage === totalPages}
+                tabIndex={currentPage === totalPages ? -1 : undefined}
+                className={`inline-flex min-h-11 items-center rounded border px-4 text-sm font-semibold ${currentPage === totalPages ? "pointer-events-none border-outline-variant/40 text-on-surface-variant/40" : "border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary"}`}
+              >
+                Siguientes
+              </a>
+            </nav>
+          ) : null}
+        </section>
+      </div>
+
+      {/* A5 (auditoria UX 2026-12-06): contadores y graficas iban antes del
+          formulario y de la lista; ahora van despues del trabajo. */}
+      <section aria-labelledby="panorama-incidencias" className="flex flex-col gap-4">
+        <div>
+          <h2 id="panorama-incidencias" className="text-sm font-semibold uppercase text-on-surface-variant">Panorama</h2>
+          <p className="mt-1 text-xs text-on-surface-variant">
+            {metricsError
+              ? "No se pudieron calcular las cifras en este momento."
+              : `${metricsScope}: ${scopeTotal} en total. Todas las cifras cuentan lo mismo, sin importar los filtros de la lista.`}
+          </p>
         </div>
-        <div className="rounded-lg border border-outline-variant bg-surface-container p-5">
-          <p className="text-xs uppercase text-on-surface-variant">SLA vencido</p>
-          <p className="mt-2 text-3xl font-bold text-error">{overdueCount}</p>
-        </div>
-        <div className="rounded-lg border border-outline-variant bg-surface-container p-5">
-          <p className="text-xs uppercase text-on-surface-variant">Staff disponible</p>
-          <p className="mt-2 text-3xl font-bold text-primary">{staff.length}</p>
+        <div className="grid grid-cols-3 gap-2 sm:gap-4">
+          <div className="rounded-lg border border-outline-variant bg-surface-container p-3 sm:p-5">
+            <p className="text-xs uppercase leading-tight text-on-surface-variant sm:text-xs">Activas</p>
+            <p className="mt-2 text-2xl font-bold sm:text-3xl text-on-surface">{activeCount}</p>
+            <p className="mt-1 hidden text-xs text-on-surface-variant sm:block">Abiertas o en proceso</p>
+          </div>
+          <a href={filterHref({ status: undefined, priority: undefined, sla: "vencidas" })} className="rounded-lg border border-outline-variant bg-surface-container p-3 sm:p-5 hover:border-primary">
+            <p className="text-xs uppercase leading-tight text-on-surface-variant sm:text-xs">Fuera de plazo</p>
+            <p className="mt-2 text-2xl font-bold sm:text-3xl text-error">{overdueCount}</p>
+            <p className="mt-1 hidden text-xs text-on-surface-variant sm:block">Activas que pasaron su plazo</p>
+          </a>
+          <div className="rounded-lg border border-outline-variant bg-surface-container p-3 sm:p-5">
+            <p className="text-xs uppercase leading-tight text-on-surface-variant sm:text-xs">Resueltas o cerradas</p>
+            <p className="mt-2 text-2xl font-bold sm:text-3xl text-tertiary">{finishedCount}</p>
+            <p className="mt-1 hidden text-xs text-on-surface-variant sm:block">Ya atendidas</p>
+          </div>
         </div>
       </section>
 
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="min-w-0 rounded-lg border border-outline-variant bg-surface-container p-5">
-          <p className="text-[10px] font-semibold uppercase tracking-wide text-primary">Semáforo</p>
+          <p className="text-xs font-semibold uppercase tracking-wide text-primary">Semáforo</p>
           <h2 className="text-sm font-bold text-on-surface">Carga actual</h2>
           <div className="mt-4">
             <DonutChart slices={semaphore} centerLabel="incidencias" size={140} emptyLabel="Sin incidencias visibles para tu rol." />
           </div>
         </div>
         <div className="min-w-0 rounded-lg border border-outline-variant bg-surface-container p-5">
-          <p className="text-[10px] font-semibold uppercase tracking-wide text-primary">Prioridad × estado</p>
+          <p className="text-xs font-semibold uppercase tracking-wide text-primary">Prioridad × estado</p>
           <h2 className="text-sm font-bold text-on-surface">Dónde está el trabajo</h2>
           <div className="mt-4 space-y-4">
             {(["alta", "media", "baja"] as Priority[]).map((priority) => (
               <div key={priority}>
-                <div className="mb-1.5 flex items-center justify-between text-xs"><span className="font-semibold capitalize text-on-surface">Prioridad {priority}</span><span className="text-on-surface-variant">{metrics.filter((row) => row.priority === priority).length}</span></div>
+                <div className="mb-1.5 flex items-center justify-between text-xs"><span className="font-semibold capitalize text-on-surface">Prioridad {priority}</span><span className="text-on-surface-variant">{sumWhere((row) => row.priority === priority)}</span></div>
                 <StackedBar segments={statusSegments(priority)} emptyLabel="Sin incidencias con esta prioridad." />
               </div>
             ))}
           </div>
         </div>
         <div className="min-w-0 rounded-lg border border-outline-variant bg-surface-container p-5">
-          <p className="text-[10px] font-semibold uppercase tracking-wide text-primary">Antigüedad</p>
+          <p className="text-xs font-semibold uppercase tracking-wide text-primary">Antigüedad</p>
           <h2 className="text-sm font-bold text-on-surface">Edad de las activas</h2>
           <ol className="mt-4 space-y-3">
             {ageBuckets.map((bucket, index) => (
@@ -603,246 +1054,9 @@ export default async function IncidenciasPage({
               </li>
             ))}
           </ol>
-          <p className="mt-3 text-[11px] text-on-surface-variant">Cuanto más vieja una incidencia abierta, más probable que el SLA ya venció.</p>
+          <p className="mt-3 text-xs text-on-surface-variant">Cuanto más vieja una incidencia abierta, más probable que ya pasó su plazo de atención (24 h para prioridad alta, 72 h para media y 5 días para baja).</p>
         </div>
       </section>
-
-      <div className="grid gap-6 lg:grid-cols-[1fr_1.6fr]">
-        {canCreateIncident ? (
-        <form action={createIncident} className="rounded-lg border border-outline-variant bg-surface-container p-5">
-          <h2 className="text-sm font-semibold uppercase text-on-surface-variant">Nuevo reporte</h2>
-          {!studentMembership ? <p className="mt-4 rounded border border-error/40 bg-error-container p-3 text-sm text-on-error-container">Primero debes unirte a un equipo tutorial para registrar una incidencia.</p> : <><input type="hidden" name="team_id" value={studentMembership.team_id}/><p className="mt-3 rounded border border-outline-variant bg-surface p-3 text-xs text-on-surface-variant">Equipo: <b className="text-on-surface">{studentMembership.team.name}</b></p></>}
-          <div className="mt-4 space-y-3">
-            <label className="block text-xs font-medium text-on-surface-variant">
-              Titulo
-              <input name="title" required minLength={5} maxLength={120} className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" />
-            </label>
-            <label className="block text-xs font-medium text-on-surface-variant">
-              Area afectada
-              <input name="area" required minLength={3} maxLength={120} className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" />
-            </label>
-            <label className="block text-xs font-medium text-on-surface-variant">
-              Categoria
-              <select name="category" className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface">
-                <option value="academica">Académica</option>
-                <option value="tecnica">Técnica</option>
-                <option value="administrativa">Administrativa</option>
-                <option value="bienestar">Bienestar</option>
-                <option value="seguridad">Seguridad</option>
-              </select>
-            </label>
-            <label className="block text-xs font-medium text-on-surface-variant">
-              Prioridad
-              <select name="priority" className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface">
-                <option value="alta">Alta</option>
-                <option value="media">Media</option>
-                <option value="baja">Baja</option>
-              </select>
-            </label>
-            <label className="block text-xs font-medium text-on-surface-variant">
-              Docente relacionado (opcional)
-              <select name="related_teacher_id" disabled={!studentMembership} className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface disabled:opacity-50"><option value="">Ningún docente / No aplica</option>{linkedTeachers.filter((item)=>item.team_id===studentMembership?.team_id).map((item)=><option key={item.teacher_id} value={item.teacher_id}>{item.full_name ?? item.email}</option>)}</select>
-              <span className="mt-1 block text-[10px]">Solo aparecen docentes vinculados por el tutor a tu equipo.</span>
-            </label>
-            <label className="block text-xs font-medium text-on-surface-variant">
-              Alumno relacionado (opcional)
-              <select name="related_student_id" disabled={!studentMembership} className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface disabled:opacity-50"><option value="">Ningún alumno / No aplica</option>{relatedStudents.map((item)=><option key={item.student_id} value={item.student_id}>{item.student?.profile?.full_name ?? item.student?.profile?.email}</option>)}</select>
-              <span className="mt-1 block text-[10px]">Solo aparecen alumnos activos del mismo equipo.</span>
-            </label>
-            <label className="block text-xs font-medium text-on-surface-variant">
-              Descripcion
-              <textarea name="description" required minLength={15} rows={4} className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" />
-            </label>
-          </div>
-          <button type="submit" disabled={!studentMembership} className="mt-4 w-full rounded bg-primary-container px-4 py-2 text-sm font-semibold text-on-primary-container hover:bg-primary disabled:opacity-50">
-            Reportar incidencia
-          </button>
-        </form>
-        ) : (
-          <section className="rounded-lg border border-outline-variant bg-surface-container p-5">
-            <h2 className="text-sm font-semibold uppercase text-on-surface-variant">Rol en incidencias</h2>
-            <p className="mt-3 text-sm text-on-surface-variant">
-              {profile.role === "tutor"
-                ? "Asigna responsables, da seguimiento tutorial y a SLA, y resuelve incidencias institucionales de sus alumnos."
-                : "Supervisa la bitacora completa y puede cerrar casos criticos."}
-            </p>
-          </section>
-        )}
-
-        <section className="rounded-lg border border-outline-variant bg-surface-container p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-sm font-semibold uppercase text-on-surface-variant">Incidencias visibles</h2>
-            <div className="flex gap-2 text-xs">
-              <a href="/incidencias" className="rounded border border-outline-variant px-3 py-1 text-on-surface-variant">Todas</a>
-              <a href="/incidencias?status=abierta" className="rounded border border-outline-variant px-3 py-1 text-on-surface-variant">Abiertas</a>
-              <a href="/incidencias?sla=vencidas" className="rounded border border-error px-3 py-1 text-error">SLA vencido</a>
-              <a href="/incidencias?priority=alta" className="rounded border border-error px-3 py-1 text-error">Alta</a>
-            </div>
-          </div>
-
-          {error ? (
-            <p className="mt-4 rounded border border-error/40 bg-error-container/20 p-3 text-sm text-on-error-container">
-              {error.message}
-            </p>
-          ) : null}
-
-          <div className="mt-4 space-y-3">
-            {incidents.length === 0 && !error ? (
-              <p className="rounded border border-outline-variant bg-surface p-4 text-sm text-on-surface-variant">
-                No hay incidencias visibles con los filtros actuales.
-              </p>
-            ) : null}
-
-            {incidents.map((item) => (
-              <article key={item.id} className="rounded border border-outline-variant bg-surface p-4">
-                {(() => {
-                  const incidentComments = commentsByIncident.get(item.id) ?? [];
-                  const incidentAudit = auditByIncident.get(item.id) ?? [];
-                  const slaState = getSlaState(item.sla_due_at, item.status);
-                  const isFinalStatus = item.status === "resuelta" || item.status === "cerrada";
-                  return (
-                    <>
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold text-on-surface">{item.title}</h3>
-                    <p className="mt-1 text-xs text-on-surface-variant">
-                      {item.area} | {item.created_at ? new Date(item.created_at).toLocaleString("es-MX") : "Sin fecha"}
-                    </p>
-                    <p className="mt-1 text-xs text-on-surface-variant">
-                      {categoryLabels[item.category ?? "academica"]}
-                      {item.sla_due_at ? ` | SLA: ${new Date(item.sla_due_at).toLocaleString("es-MX")}` : ""}
-                      {slaState === "overdue" ? " | Vencida" : ""}
-                    </p>
-                    <p className="mt-1 text-xs text-on-surface-variant">
-                      Reporta: {item.reporter?.full_name ?? item.reporter?.email ?? "Personal del equipo"}
-                      {item.assignee ? ` | Asignado: ${item.assignee.full_name ?? item.assignee.email}` : ""}
-                    </p>
-                    {item.related_teacher ? <p className="mt-1 text-xs font-semibold text-primary">Docente relacionado: {item.related_teacher.full_name ?? item.related_teacher.email}</p> : null}
-                    {item.related_student ? <p className="mt-1 text-xs font-semibold text-primary">Alumno relacionado: {item.related_student.full_name ?? item.related_student.email}</p> : null}
-                  </div>
-                  <span className="rounded bg-surface-container-highest px-2 py-1 text-[10px] font-semibold uppercase text-primary">
-                    {priorityLabels[item.priority]} | {statusLabels[item.status]}
-                  </span>
-                </div>
-                <p className="mt-3 text-sm text-on-surface-variant">{item.description}</p>
-                {item.resolution_summary ? (
-                  <p className="mt-3 rounded border border-primary/40 bg-primary-container/10 p-3 text-sm text-on-surface-variant">
-                    Resolución: {item.resolution_summary}
-                  </p>
-                ) : null}
-
-                {!isFinalStatus && (canAssignIncident || canResolveIncident || directTutorStudentIds.has(item.reported_by)) ? (
-                  <div className="mt-4 space-y-3">
-                  {canAssignIncident ? (
-                  <form action={assignIncident} className="flex flex-col gap-2 sm:flex-row">
-                    <input type="hidden" name="incident_id" value={item.id} />
-                    <select name="assigned_to" className="min-w-0 flex-1 rounded border border-outline-variant bg-surface-container px-3 py-2 text-xs text-on-surface" defaultValue={item.assigned_to ?? ""}>
-                      <option value="">Asignar responsable</option>
-                      {staff.map((member) => (
-                        <option key={member.id} value={member.id}>
-                          {member.full_name || member.email} · {member.role}
-                        </option>
-                      ))}
-                    </select>
-                    <button className="rounded border border-primary px-3 py-2 text-xs font-semibold text-primary">
-                      Asignar
-                    </button>
-                  </form>
-                  ) : null}
-                  {(canResolveIncident || directTutorStudentIds.has(item.reported_by)) ? (
-                  <div className="space-y-2">
-                    {canResolveIncident ? (
-                    <form action={updateIncidentStatus}>
-                      <input type="hidden" name="id" value={item.id} />
-                      <button name="status" value="en_proceso" className="rounded border border-outline-variant px-3 py-2 text-xs font-semibold text-on-surface-variant">
-                        En proceso
-                      </button>
-                    </form>
-                    ) : null}
-                    <form action={updateIncidentStatus} className="flex flex-col gap-2">
-                      <input type="hidden" name="id" value={item.id} />
-                      <textarea
-                        name="resolution_summary"
-                        required
-                        minLength={15}
-                        rows={3}
-                        placeholder="Resumen de resolucion requerido para resolver o cerrar"
-                        className="rounded border border-outline-variant bg-surface-container px-3 py-2 text-xs text-on-surface"
-                      />
-                      <div className="flex flex-wrap gap-2">
-                        {canResolveIncident ? (
-                        <button name="status" value="resuelta" className="rounded border border-primary px-3 py-2 text-xs font-semibold text-primary">
-                          Resolver
-                        </button>
-                        ) : null}
-                        <button name="status" value="cerrada" className="rounded border border-outline px-3 py-2 text-xs font-semibold text-on-surface-variant">
-                          Cerrar
-                        </button>
-                      </div>
-                    </form>
-                  </div>
-                  ) : null}
-                  </div>
-                ) : isFinalStatus ? <div className="mt-4 flex items-center gap-2 rounded border border-tertiary/40 bg-tertiary-container p-3 text-sm font-semibold text-on-tertiary-container"><span className="material-symbols-outlined text-[18px]">task_alt</span>Caso {item.status === "cerrada" ? "cerrado" : "resuelto"}. No hay acciones operativas pendientes.</div> : null}
-                {incidentComments.length > 0 ? (
-                  <div className="mt-4 space-y-2 rounded border border-outline-variant bg-surface-container p-3">
-                    <p className="text-xs font-semibold uppercase text-on-surface-variant">Seguimiento</p>
-                    {incidentComments.map((comment) => (
-                      <div key={comment.id} className="border-t border-outline-variant pt-2 first:border-t-0 first:pt-0">
-                        <p className="text-sm text-on-surface-variant">{comment.comment}</p>
-                        <p className="mt-1 text-[11px] text-on-surface-variant">
-                          {comment.author?.full_name ?? comment.author?.email ?? "Personal del equipo"}
-                          {comment.created_at ? ` | ${new Date(comment.created_at).toLocaleString("es-MX")}` : ""}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-                {!isFinalStatus && (canCommentIncident || item.reported_by === profile.id) ? (
-                <form action={createIncidentComment} className="mt-4 flex flex-col gap-2 sm:flex-row">
-                  <input type="hidden" name="incident_id" value={item.id} />
-                  <input
-                    name="comment"
-                    required
-                    placeholder="Agregar comentario de seguimiento"
-                    className="min-w-0 flex-1 rounded border border-outline-variant bg-surface-container px-3 py-2 text-sm text-on-surface"
-                  />
-                  <button className="rounded border border-primary px-3 py-2 text-xs font-semibold text-primary">
-                    Comentar
-                  </button>
-                </form>
-                ) : null}
-                {incidentAudit.length > 0 ? (
-                  <details className="mt-4 rounded border border-outline-variant bg-surface-container p-3">
-                    <summary className="cursor-pointer text-xs font-semibold uppercase text-on-surface-variant">
-                      Bitácora ({incidentAudit.length})
-                    </summary>
-                    <div className="mt-3 space-y-2">
-                      {incidentAudit.map((event) => (
-                        <div key={event.id} className="border-t border-outline-variant pt-2 first:border-t-0 first:pt-0">
-                          <p className="text-xs text-on-surface-variant">
-                            {event.event_type}
-                            {event.from_status && event.to_status ? ` · ${statusLabels[event.from_status]} -> ${statusLabels[event.to_status]}` : ""}
-                            {event.assignee ? ` · asignado a ${event.assignee.full_name ?? event.assignee.email}` : ""}
-                          </p>
-                          {event.note ? <p className="mt-1 text-sm text-on-surface-variant">{event.note}</p> : null}
-                          <p className="mt-1 text-[11px] text-on-surface-variant">
-                            {event.actor?.full_name ?? event.actor?.email ?? "Sistema"}
-                            {event.created_at ? ` | ${new Date(event.created_at).toLocaleString("es-MX")}` : ""}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  </details>
-                ) : null}
-                    </>
-                  );
-                })()}
-              </article>
-            ))}
-          </div>
-        </section>
-      </div>
     </div>
   );
 }

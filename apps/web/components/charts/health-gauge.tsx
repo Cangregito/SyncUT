@@ -56,9 +56,9 @@ export function HealthGauge({
 
   return (
     <svg
-      viewBox="0 0 120 72"
+      viewBox="0 0 120 84"
       role="img"
-      aria-label={`Score de salud ${score} de ${max}`}
+      aria-label={`Salud del grupo: ${score} puntos de ${max}`}
       className={`block h-auto ${className}`}
     >
       <path d={arc(0, warn - gap, R_ZONE)} stroke="var(--tertiary)" strokeWidth={3} fill="none" strokeLinecap="round" />
@@ -86,8 +86,8 @@ export function HealthGauge({
       <text x={CX} y={CY - 6} textAnchor="middle" fill="var(--on-surface)" fontSize={26} fontWeight={800}>
         {score}
       </text>
-      <text x={CX} y={CY + 6} textAnchor="middle" fill="var(--on-surface-variant)" fontSize={6.5} fontWeight={700} letterSpacing={0.9}>
-        SCORE 30 DÍAS
+      <text x={CX} y={CY + 17} textAnchor="middle" fill="var(--on-surface-variant)" fontSize={11.5} fontWeight={700} letterSpacing={0.4}>
+        PUNTOS 30 DÍAS
       </text>
     </svg>
   );

@@ -260,7 +260,7 @@ export async function fetchExecutiveLiveData(
         total: count(appointmentsRes),
         totalLabel: "citas",
         attention: pendingAppointments,
-        statusLabel: pendingAppointments > 0 ? "Pendientes" : "Al dia",
+        statusLabel: pendingAppointments > 0 ? "Pendientes" : "Al día",
         tone: pendingAppointments > 0 ? "warning" : "success",
       },
       {
@@ -270,17 +270,17 @@ export async function fetchExecutiveLiveData(
         total: count(justificationsRes),
         totalLabel: "solicitudes",
         attention: pendingJustifications,
-        statusLabel: pendingJustifications > 0 ? "Por revisar" : "Al dia",
+        statusLabel: pendingJustifications > 0 ? "Por revisar" : "Al día",
         tone: pendingJustifications > 0 ? "warning" : "success",
       },
       {
         name: "Incidencias",
-        description: "Reportes abiertos, asignaciones y cumplimiento de SLA.",
+        description: "Reportes abiertos, asignaciones y cumplimiento de plazos.",
         href: "/incidencias",
         total: count(incidentsRes),
         totalLabel: "reportes",
         attention: overdueIncidents || openIncidents,
-        statusLabel: overdueIncidents > 0 ? "SLA vencido" : openIncidents > 0 ? "Abiertas" : "Al dia",
+        statusLabel: overdueIncidents > 0 ? "Fuera de plazo" : openIncidents > 0 ? "Abiertas" : "Al día",
         tone: overdueIncidents > 0 || openIncidents > 0 ? "warning" : "success",
       },
       {
@@ -291,7 +291,7 @@ export async function fetchExecutiveLiveData(
         totalLabel: "avisos",
         attention: unreadNotifications + pendingEmails,
         statusLabel:
-          unreadNotifications + pendingEmails > 0 ? "Pendientes" : "Al dia",
+          unreadNotifications + pendingEmails > 0 ? "Pendientes" : "Al día",
         tone: unreadNotifications + pendingEmails > 0 ? "warning" : "success",
       },
       {
@@ -301,7 +301,7 @@ export async function fetchExecutiveLiveData(
         total: count(conversationsRes),
         totalLabel: "conversaciones",
         attention: openHandoffs,
-        statusLabel: openHandoffs > 0 ? "Escalaciones" : "Al dia",
+        statusLabel: openHandoffs > 0 ? "Escalaciones" : "Al día",
         tone: openHandoffs > 0 ? "warning" : activeConversations > 0 ? "info" : "success",
       },
     ];

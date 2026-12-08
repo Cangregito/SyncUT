@@ -98,7 +98,7 @@ export function DashboardShell({
           </div>
           <div>
             <p className="text-lg font-headline font-black text-on-surface leading-tight tracking-tight">SyncUT</p>
-            <p className="text-[10px] text-on-surface-variant uppercase tracking-wider font-semibold">Portal Académico</p>
+            <p className="text-xs text-on-surface-variant uppercase tracking-wider font-semibold">Portal Académico</p>
           </div>
         </div>
 
@@ -130,7 +130,7 @@ export function DashboardShell({
                   {/* El reparto interno por squad es informacion del equipo de
                       desarrollo, no del alumno: solo se muestra en gobernanza. */}
                   {item.squad && role === "admin" && (
-                    <span className="text-[9px] bg-outline-variant/50 text-on-surface-variant px-1.5 py-0.5 rounded font-mono">
+                    <span className="text-xs bg-outline-variant/50 text-on-surface-variant px-1.5 py-0.5 rounded font-mono">
                       {item.squad}
                     </span>
                   )}
@@ -185,7 +185,7 @@ export function DashboardShell({
               </div>
               <div>
                 <p className="text-lg font-headline font-black text-on-surface leading-tight">SyncUT</p>
-                <p className="text-[10px] text-on-surface-variant">Portal Académico</p>
+                <p className="text-xs text-on-surface-variant">Portal Académico</p>
               </div>
             </div>
 
@@ -270,7 +270,7 @@ export function DashboardShell({
             {activeHeaderMenu ? (
               <button
                 type="button"
-                aria-label="Cerrar menu superior"
+                aria-label="Cerrar menú superior"
                 className="fixed inset-0 z-40 cursor-default"
                 onClick={() => setActiveHeaderMenu(null)}
                 tabIndex={-1}
@@ -295,7 +295,7 @@ export function DashboardShell({
               >
                 <span aria-hidden="true" className="material-symbols-outlined">notifications</span>
                 {unreadCount > 0 ? (
-                  <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 grid place-items-center rounded-full bg-primary text-[9px] font-bold text-on-primary">
+                  <span className="absolute -top-1.5 -right-1.5 min-w-5 h-5 px-1 grid place-items-center rounded-full bg-primary text-xs leading-none font-bold text-on-primary">
                     {unreadCount > 99 ? "99+" : unreadCount}
                   </span>
                 ) : null}
@@ -306,11 +306,11 @@ export function DashboardShell({
             <div className="relative">
               <button
                 type="button"
-                aria-label="Abrir configuracion"
+                aria-label="Abrir configuración"
                 ref={settingsTrigger}
                 aria-controls={activeHeaderMenu === "settings" ? "header-settings" : undefined}
                 aria-expanded={activeHeaderMenu === "settings"}
-                title="Configuracion"
+                title="Configuración"
                 onClick={() =>
                   setActiveHeaderMenu((current) =>
                     current === "settings" ? null : "settings"
@@ -324,7 +324,7 @@ export function DashboardShell({
               {activeHeaderMenu === "settings" ? (
                 <div id="header-settings" className="fixed right-4 top-20 z-50 w-[min(18rem,calc(100vw-2rem))] sm:absolute sm:right-0 sm:top-12 rounded-lg border border-outline-variant bg-surface-container shadow-xl overflow-hidden">
                   <div className="px-4 py-3 border-b border-outline-variant">
-                    <p className="text-sm font-semibold text-on-surface">Configuracion rapida</p>
+                    <p className="text-sm font-semibold text-on-surface">Configuración rápida</p>
                     <p className="text-xs text-on-surface-variant">
                       Accesos directos del portal.
                     </p>
@@ -370,7 +370,7 @@ export function DashboardShell({
             <div className="relative">
               <button
                 type="button"
-                aria-label="Abrir menu de perfil"
+                aria-label="Abrir menú de perfil"
                 ref={profileTrigger}
                 aria-controls={activeHeaderMenu === "profile" ? "header-profile" : undefined}
                 aria-expanded={activeHeaderMenu === "profile"}
@@ -424,7 +424,7 @@ export function DashboardShell({
                       className="w-full flex items-center gap-3 rounded px-3 py-2 text-sm text-error hover:bg-error-container/20 text-left disabled:opacity-60"
                     >
                       <span aria-hidden="true" className="material-symbols-outlined text-[18px]">logout</span>
-                      {isSigningOut ? "Cerrando..." : "Cerrar sesion"}
+                      {isSigningOut ? "Cerrando..." : "Cerrar sesión"}
                     </button>
                   </div>
                 </div>

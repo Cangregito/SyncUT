@@ -5,16 +5,37 @@ import { useRouter } from "next/navigation";
 import type { Tables } from "@plataforma/types";
 import { createSupabaseBrowserClient } from "@plataforma/sdk/client";
 
+import {
+  JUSTIFICATION_EVIDENCE_MAX_MB,
+  JUSTIFICATION_EVIDENCE_TYPES,
+  JUSTIFICATION_MAX_DAYS,
+  JUSTIFICATION_RULES_TEXT,
+  JUSTIFICATION_WINDOW_DAYS,
+} from "@/lib/justifications/rules";
+
 type JustificationCategory = Tables<"justifications">["category"];
 
 const categoryLabels: Record<JustificationCategory, string> = {
-  medical: "Medica",
+  medical: "Médica",
   official: "Oficial",
   personal: "Personal",
 };
 
 function isCategory(value: FormDataEntryValue | null): value is JustificationCategory {
   return value === "medical" || value === "official" || value === "personal";
+}
+
+// crypto.randomUUID solo existe en contextos seguros (HTTPS o localhost). En la
+// LAN la app se abre por http://<IP>, donde no esta definido y el envio se
+// caia justo despues de guardar la solicitud, sin subir la evidencia.
+// getRandomValues si esta disponible en cualquier contexto.
+function randomId() {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function safeFileName(name: string) {
@@ -57,8 +78,8 @@ export function JustificationForm() {
   const submissionLock = useRef(false);
   const [message, setMessage] = useState<string | null>(null);
   const [startDate, setStartDate] = useState("");
-  const minimumAllowedDate = localDateValue(-3);
-  const maximumAllowedDate = localDateValue(3);
+  const minimumAllowedDate = localDateValue(-JUSTIFICATION_WINDOW_DAYS);
+  const maximumAllowedDate = localDateValue(JUSTIFICATION_WINDOW_DAYS);
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -84,7 +105,7 @@ export function JustificationForm() {
       const file = evidence instanceof File && evidence.size > 0 ? evidence : null;
 
       if (title.length < 5 || description.length < 15 || !startDate || !endDate || endDate < startDate) {
-        setMessage("Revisa titulo, descripcion y rango de fechas.");
+        setMessage("Revisa título, descripción y rango de fechas.");
         return;
       }
 
@@ -95,12 +116,12 @@ export function JustificationForm() {
         endDate < minimumAllowedDate ||
         endDate > maximumAllowedDate
       ) {
-        setMessage("Las fechas deben estar dentro de los 3 dias anteriores o posteriores a hoy.");
+        setMessage(`Las fechas deben estar dentro de los ${JUSTIFICATION_WINDOW_DAYS} días anteriores o posteriores a hoy.`);
         return;
       }
 
-      if (inclusiveCalendarDays(startDate, endDate) > 3) {
-        setMessage("Cada justificacion puede cubrir un maximo de 3 dias. Crea otra solicitud para los dias restantes.");
+      if (inclusiveCalendarDays(startDate, endDate) > JUSTIFICATION_MAX_DAYS) {
+        setMessage(`Cada justificación puede cubrir un máximo de ${JUSTIFICATION_MAX_DAYS} días. Crea otra solicitud para los días restantes.`);
         return;
       }
 
@@ -108,7 +129,7 @@ export function JustificationForm() {
       const user = userData.user;
 
       if (userError || !user) {
-        setMessage("No se pudo confirmar tu sesion.");
+        setMessage("No se pudo confirmar tu sesión.");
         return;
       }
 
@@ -125,7 +146,7 @@ export function JustificationForm() {
         .maybeSingle();
 
       if (duplicate) {
-        setMessage("Ya tienes una solicitud abierta con ese titulo y esas fechas. Respondela desde la lista en lugar de crear otra.");
+        setMessage("Ya tienes una solicitud abierta con ese título y esas fechas. Respóndela desde la lista en lugar de crear otra.");
         return;
       }
 
@@ -149,7 +170,7 @@ export function JustificationForm() {
         .single();
 
       if (justificationError || !justification) {
-        setMessage(justificationError?.code === "23505" ? "Ya tienes una solicitud abierta con ese titulo y esas fechas. Respondela desde la lista en lugar de crear otra." : justificationError?.message ?? "No se pudo crear la justificacion.");
+        setMessage(justificationError?.code === "23505" ? "Ya tienes una solicitud abierta con ese título y esas fechas. Respóndela desde la lista en lugar de crear otra." : justificationError?.message ?? "No se pudo crear la justificación.");
         return;
       }
 
@@ -162,7 +183,7 @@ export function JustificationForm() {
       });
 
       if (file) {
-        const filePath = `${user.id}/${justification.id}/${crypto.randomUUID()}-${safeFileName(file.name)}`;
+        const filePath = `${user.id}/${justification.id}/${randomId()}-${safeFileName(file.name)}`;
         const { error: uploadError } = await supabase.storage
           .from("evidencias_justificaciones")
           .upload(filePath, file, {
@@ -196,21 +217,21 @@ export function JustificationForm() {
       await supabase.rpc("emit_notification", {
         p_user_id: user.id,
         p_event_type: "justification.submitted",
-        p_title: "Justificacion enviada",
-        p_body: `Tu solicitud "${title}" quedo pendiente de revision.`,
+        p_title: "Justificación enviada",
+        p_body: `Tu solicitud "${title}" quedó pendiente de revisión.`,
         p_metadata: { justification_id: justification.id },
         p_triggered_by: user.id,
       });
 
       form.reset();
       setStartDate("");
-      setMessage("Justificacion enviada correctamente.");
+      setMessage("Justificación enviada correctamente.");
       router.refresh();
     } catch {
       // Sin este catch cualquier fallo inesperado dejaba la promesa rota y el
       // formulario mudo, aunque la solicitud ya se hubiera guardado.
       setMessage(
-        "No pudimos confirmar el envio. Revisa la lista de solicitudes antes de volver a intentarlo."
+        "No pudimos confirmar el envío. Revisa la lista de solicitudes antes de volver a intentarlo."
       );
     } finally {
       submissionLock.current = false;
@@ -219,7 +240,7 @@ export function JustificationForm() {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="rounded-lg border border-outline-variant bg-surface-container p-5">
+    <form id="nueva-solicitud" onSubmit={handleSubmit} className="scroll-mt-20 rounded-lg border border-outline-variant bg-surface-container p-5">
       <h2 className="text-sm font-semibold uppercase text-on-surface-variant">Nueva solicitud</h2>
       <p className="mt-2 text-sm leading-relaxed text-on-surface-variant">Cuéntale a tu tutor por qué faltaste y adjunta un comprobante si lo tienes.</p>
       <div className="mt-4 space-y-4">
@@ -238,10 +259,10 @@ export function JustificationForm() {
           </label>
           <label className="text-xs font-medium text-on-surface-variant">
             Último día de ausencia
-            <input name="end_date" required type="date" min={startDate || minimumAllowedDate} max={startDate ? [addCalendarDays(startDate, 2), maximumAllowedDate].sort()[0] : maximumAllowedDate} className="date-input-dark mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" />
+            <input name="end_date" required type="date" min={startDate || minimumAllowedDate} max={startDate ? [addCalendarDays(startDate, JUSTIFICATION_MAX_DAYS - 1), maximumAllowedDate].sort()[0] : maximumAllowedDate} className="date-input-dark mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" />
           </label>
         </div>
-        <p className="text-xs leading-relaxed text-on-surface-variant">Puedes elegir desde 3 días antes hasta 3 días después de hoy. Cada solicitud cubre como máximo 3 días naturales.</p>
+        <p className="text-xs leading-relaxed text-on-surface-variant">{JUSTIFICATION_RULES_TEXT}</p>
         <label htmlFor="justification-description" className="block text-sm font-medium text-on-surface">Motivo de la ausencia <span className="text-on-surface-variant">(obligatorio)</span></label>
         <textarea id="justification-description" name="description" required minLength={15} aria-describedby="justification-description-help" rows={4} placeholder="Explica qué ocurrió y cómo afectó tu asistencia." className="w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" />
         <p id="justification-description-help" className="text-xs text-on-surface-variant">Escribe al menos 15 caracteres para que tu tutor pueda revisar el caso.</p>
@@ -255,7 +276,7 @@ export function JustificationForm() {
             className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface file:mr-3 file:rounded file:border-0 file:bg-primary-container file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-on-primary-container"
           />
         </label>
-        <p id="justification-file-help" className="text-xs text-on-surface-variant">PDF, JPG o PNG de hasta 10 MB.</p>
+        <p id="justification-file-help" className="text-xs text-on-surface-variant">{JUSTIFICATION_EVIDENCE_TYPES} de hasta {JUSTIFICATION_EVIDENCE_MAX_MB} MB.</p>
         {message ? (
           <p role="status" aria-live="polite" className={`rounded border px-3 py-3 text-sm font-medium ${message === "Justificacion enviada correctamente." ? "border-tertiary bg-tertiary-container text-on-tertiary-container" : "border-outline-variant bg-surface text-on-surface-variant"}`}>
             {message}
@@ -267,7 +288,7 @@ export function JustificationForm() {
           aria-busy={isSubmitting}
           className="w-full rounded bg-primary-container px-4 py-2 text-sm font-semibold text-on-primary-container disabled:opacity-60"
         >
-          {isSubmitting ? <span className="inline-flex items-center gap-2"><span className="material-symbols-outlined animate-spin text-[18px]">progress_activity</span>Enviando...</span> : "Enviar justificacion"}
+          {isSubmitting ? <span className="inline-flex items-center gap-2"><span className="material-symbols-outlined animate-spin text-[18px]">progress_activity</span>Enviando...</span> : "Enviar justificación"}
         </button>
       </div>
     </form>

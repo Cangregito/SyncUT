@@ -23,7 +23,7 @@ export function ThemeToggle({ compact = false }: { compact?: boolean }) {
   }
 
   const isDark = !mounted || theme === "dark";
-  return <button type="button" onClick={toggleTheme} aria-label={isDark ? "Activar tema claro" : "Activar tema oscuro"} title={isDark ? "Tema claro" : "Tema oscuro"} className={compact ? "grid h-9 w-9 place-items-center rounded-full text-on-surface-variant transition hover:bg-surface-container-high hover:text-on-surface focus:outline-none focus:ring-2 focus:ring-primary" : "flex w-full items-center gap-3 rounded px-3 py-2 text-sm text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface"}>
+  return <button type="button" onClick={toggleTheme} aria-label={isDark ? "Activar tema claro" : "Activar tema oscuro"} title={isDark ? "Tema claro" : "Tema oscuro"} className={compact ? "grid size-11 place-items-center rounded-full text-on-surface-variant transition hover:bg-surface-container-high hover:text-on-surface focus:outline-none focus:ring-2 focus:ring-primary" : "flex w-full items-center gap-3 rounded px-3 py-2 text-sm text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface"}>
     <span className="material-symbols-outlined text-[19px]">{isDark ? "light_mode" : "dark_mode"}</span>
     {!compact ? <span>{isDark ? "Cambiar a tema claro" : "Cambiar a tema oscuro"}</span> : null}
   </button>;

@@ -10,7 +10,7 @@ type RouteContext = {
 };
 
 const createCommentSchema = z.object({
-  comment: z.string().trim().min(2, "El comentario debe tener minimo 2 caracteres."),
+  comment: z.string().trim().min(2, "El comentario debe tener mínimo 2 caracteres."),
 });
 
 async function getIncidentId(context: RouteContext) {
@@ -38,7 +38,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     return NextResponse.json(
       {
         error: "No autenticado",
-        details: "Inicia sesion para continuar.",
+        details: "Inicia sesión para continuar.",
       },
       { status: 401 },
     );

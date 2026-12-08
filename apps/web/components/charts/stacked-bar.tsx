@@ -42,14 +42,14 @@ export function StackedBar({
               ))
           : null}
       </div>
-      <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-on-surface-variant">
+      <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-on-surface-variant">
         {total === 0 ? <li>{emptyLabel}</li> : null}
         {segments.map((segment) => (
           <li key={segment.label} className="flex items-center gap-1.5">
             <span className="inline-block size-2 rounded-full" style={{ backgroundColor: segment.color }} aria-hidden />
             <span>{segment.label}</span>
             <span className="font-semibold text-on-surface">{segment.value}</span>
-            {segment.hint ? <span className="opacity-70">{segment.hint}</span> : null}
+            {segment.hint ? <span>({segment.hint})</span> : null}
           </li>
         ))}
       </ul>

@@ -120,7 +120,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
     return NextResponse.json(
       {
         error: "No autenticado",
-        details: "Inicia sesion para continuar.",
+        details: "Inicia sesión para continuar.",
       },
       { status: 401 },
     );
@@ -174,7 +174,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     return NextResponse.json(
       {
         error: "No autenticado",
-        details: "Inicia sesion para continuar.",
+        details: "Inicia sesión para continuar.",
       },
       { status: 401 },
     );
@@ -192,7 +192,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
   if (!canResolveIncident) {
     return NextResponse.json(
       {
-        error: "Solo administracion o el tutor directo puede cerrar incidencias de su alumno",
+        error: "Solo administración o el tutor directo puede cerrar incidencias de su alumno",
       },
       { status: 403 },
     );

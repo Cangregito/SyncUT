@@ -51,11 +51,13 @@ export function ActivityFeedSection({
             value={search} 
             onChange={(e) => onSearchChange(e.target.value)} 
             placeholder="Buscar actividad..." 
+            aria-label="Buscar actividad"
             className="bg-surface border-outline-variant text-on-surface placeholder:text-on-surface-variant"
           />
           <select
-            className="h-10 rounded-lg border border-outline-variant bg-surface text-on-surface px-3 text-sm focus:outline-none focus:ring-1 focus:ring-primary"
+            className="h-11 rounded-lg border border-outline-variant bg-surface text-on-surface px-3 text-sm focus:outline-none focus:ring-1 focus:ring-primary"
             value={squadFilter}
+            aria-label="Filtrar por equipo"
             onChange={(e) => onSquadFilterChange(e.target.value)}
           >
             {["Todos", ...new Set(allActivity.map((i) => i.squad))].map((s) => (
@@ -65,8 +67,9 @@ export function ActivityFeedSection({
             ))}
           </select>
           <select
-            className="h-10 rounded-lg border border-outline-variant bg-surface text-on-surface px-3 text-sm focus:outline-none focus:ring-1 focus:ring-primary"
+            className="h-11 rounded-lg border border-outline-variant bg-surface text-on-surface px-3 text-sm focus:outline-none focus:ring-1 focus:ring-primary"
             value={sprintFilter}
+            aria-label="Filtrar por sprint"
             onChange={(e) => onSprintFilterChange(e.target.value)}
           >
             {["Todos", ...new Set(allActivity.map((i) => i.sprint))].map((s) => (
@@ -76,8 +79,9 @@ export function ActivityFeedSection({
             ))}
           </select>
           <select
-            className="h-10 rounded-lg border border-outline-variant bg-surface text-on-surface px-3 text-sm focus:outline-none focus:ring-1 focus:ring-primary"
+            className="h-11 rounded-lg border border-outline-variant bg-surface text-on-surface px-3 text-sm focus:outline-none focus:ring-1 focus:ring-primary"
             value={moduleFilter}
+            aria-label="Filtrar por módulo"
             onChange={(e) => onModuleFilterChange(e.target.value)}
           >
             {["Todos", ...new Set(allActivity.map((i) => i.module))].map((m) => (
@@ -88,7 +92,7 @@ export function ActivityFeedSection({
           </select>
         </div>
 
-        <div className="space-y-2 max-h-[580px] overflow-y-auto pr-1">
+        <div className="space-y-2 max-h-[580px] overflow-y-auto rounded-lg pr-1 focus-visible:outline-2 focus-visible:outline-primary" tabIndex={0} role="region" aria-label="Actividad reciente (desplázala con las flechas)">
           {filteredActivity.map((item) => (
             <div
               key={`${item.user}-${item.time}-${item.action}-${item.description}`}
@@ -98,7 +102,7 @@ export function ActivityFeedSection({
               <div className="flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="font-semibold text-on-surface">{item.user}</span>
-                  <Badge variant="outline" className="text-[10px] py-0 border-outline-variant text-on-surface-variant">{item.action}</Badge>
+                  <Badge variant="outline" className="text-xs py-0 border-outline-variant text-on-surface-variant">{item.action}</Badge>
                   <span className="text-on-surface-variant font-medium">
                     {item.date} · {item.time}
                   </span>

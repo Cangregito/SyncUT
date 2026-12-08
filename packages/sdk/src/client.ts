@@ -21,12 +21,30 @@ const getPublicSupabaseConfig = () => {
     );
   }
 
-  return { url, anonKey };
+  // En modo LAN la URL es relativa (/sb) y Next la reenvia a Supabase; en el
+  // navegador se completa con el origen desde el que el usuario abrio la app.
+  // Durante el render en servidor de un componente cliente no hay `window`:
+  // ahi se usa la direccion interna de la API.
+  let resolved = url;
+  if (url.startsWith('/')) {
+    resolved =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}${url.replace(/\/+$/, '')}`
+        : (process.env.SUPABASE_INTERNAL_URL ?? 'http://127.0.0.1:44321').replace(/\/+$/, '');
+  }
+
+  return { url: resolved, anonKey };
 };
+
+// Debe coincidir con SUPABASE_AUTH_COOKIE de apps/web/lib/supabase/config.ts:
+// navegador y servidor comparten la sesion por esta cookie.
+const SUPABASE_AUTH_COOKIE = 'sb-syncut-auth-token';
 
 export const createSupabaseBrowserClient = () => {
   const { url, anonKey } = getPublicSupabaseConfig();
-  return createBrowserClient<Database>(url, anonKey);
+  return createBrowserClient<Database>(url, anonKey, {
+    cookieOptions: { name: SUPABASE_AUTH_COOKIE },
+  });
 };
 
 /**

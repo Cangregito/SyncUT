@@ -53,7 +53,7 @@ export function ExecutiveHeader({
 
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-headline font-bold text-on-surface tracking-tight md:text-3xl">{header.projectName}</h1>
+          <h2 className="text-2xl font-headline font-bold text-on-surface tracking-tight md:text-3xl">{header.projectName}</h2>
           <p className="mt-1 text-sm text-on-surface-variant">
             Estado global {header.status} · Versión {header.version} · Actualización {header.updatedAt}
           </p>
@@ -65,7 +65,7 @@ export function ExecutiveHeader({
           {/* Antes era un boton sin onClick. Ahora lleva a la seccion que ya existe. */}
           <a
             href="#roadmap"
-            className="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-medium transition-all bg-surface-container-highest text-on-surface hover:bg-outline-variant/20 focus:outline-none focus:ring-2 focus:ring-primary"
+            className="inline-flex min-h-11 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-4 text-sm font-medium transition-all bg-surface-container-highest text-on-surface hover:bg-outline-variant/20 focus:outline-none focus:ring-2 focus:ring-primary"
           >
             <Target className="h-4 w-4 mr-1.5" /> Ver roadmap
           </a>
@@ -75,7 +75,7 @@ export function ExecutiveHeader({
             </div>
             <div className="text-xs leading-tight">
               <p className="font-semibold text-on-surface">{header.leader}</p>
-              <p className="text-on-surface-variant text-[10px]">{header.leaderRole}</p>
+              <p className="text-on-surface-variant text-xs">{header.leaderRole}</p>
             </div>
           </div>
         </div>

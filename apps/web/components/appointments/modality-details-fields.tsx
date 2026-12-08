@@ -37,7 +37,7 @@ export function ModalityDetailsFields({ mode }: Props) {
             required
             minLength={3}
             maxLength={120}
-            placeholder="Ej. Tutoria A-102"
+            placeholder="Ej. Tutoría A-102"
             className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface"
           />
         </label>
@@ -60,7 +60,7 @@ export function ModalityDetailsFields({ mode }: Props) {
 
       {modality === "virtual" && !isAppointment ? (
         <label className="block text-xs font-medium text-on-surface-variant" htmlFor={`${fieldId}-availability-url`}>
-          URL base de tutoria
+          URL base de tutoría
           <input
             id={`${fieldId}-availability-url`}
             name="location"

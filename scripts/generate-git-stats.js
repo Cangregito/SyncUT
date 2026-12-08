@@ -22,63 +22,63 @@ const MODULE_EVIDENCE = {
     squadLabel: "Squad 1",
     href: "/justificaciones",
     description:
-      "Gestiona solicitudes de faltas con folio, evidencia, vencimiento, revision administrativa y auditoria.",
+      "Gestiona solicitudes de faltas con folio, evidencia, vencimiento, revisión administrativa y auditoría.",
     evidence:
-      "El modulo demuestra trabajo en tramites academicos, carga de evidencias, bitacora y notificaciones de estado.",
+      "El módulo demuestra trabajo en trámites académicos, carga de evidencias, bitácora y notificaciones de estado.",
   },
   "Squad 2": {
     name: "Autenticación",
     squadLabel: "Squad 2",
     href: "/login",
     description:
-      "Controla acceso, registro, recuperacion de contrasena, perfiles y proteccion de rutas por rol.",
+      "Controla acceso, registro, recuperación de contraseña, perfiles y protección de rutas por rol.",
     evidence:
-      "El modulo acredita apoyo en identidad, acceso seguro, flujos de login/signup y recuperacion con Supabase Auth.",
+      "El módulo acredita apoyo en identidad, acceso seguro, flujos de login/signup y recuperación con Supabase Auth.",
   },
   "Squad 3": {
     name: "Citas",
     squadLabel: "Squad 3",
     href: "/citas",
     description:
-      "Administra agenda de tutorias, disponibilidad, estados de cita, asistencia/no-show y seguimiento.",
+      "Administra agenda de tutorías, disponibilidad, estados de cita, asistencia/no-show y seguimiento.",
     evidence:
-      "El modulo evidencia trabajo en flujo de tutorias, disponibilidad real, auditoria de cambios y notas posteriores.",
+      "El módulo evidencia trabajo en flujo de tutorías, disponibilidad real, auditoría de cambios y notas posteriores.",
   },
   "Squad 4": {
     name: "Notificaciones",
     squadLabel: "Squad 4",
     href: "/notificaciones",
     description:
-      "Opera bandeja in-app, preferencias, bitacora, cola de correo y emision de eventos entre modulos.",
+      "Opera bandeja in-app, preferencias, bitácora, cola de correo y emisión de eventos entre módulos.",
     evidence:
-      "El modulo respalda comunicacion del sistema con logs, preferencias y cola procesable por Edge Function.",
+      "El módulo respalda comunicación del sistema con logs, preferencias y cola procesable por Edge Function.",
   },
   "Squad 5": {
     name: "Incidencias",
     squadLabel: "Squad 5",
     href: "/incidencias",
     description:
-      "Registra reportes, prioridades, categorias, SLA, asignaciones, comentarios y cierre con resumen.",
+      "Registra reportes, prioridades, categorías, plazos de atención, asignaciones, comentarios y cierre con resumen.",
     evidence:
-      "El modulo evidencia atencion operativa, trazabilidad de reportes, cumplimiento SLA y seguimiento por staff.",
+      "El módulo evidencia atención operativa, trazabilidad de reportes, cumplimiento de plazos y seguimiento por staff.",
   },
   "Squad 6": {
     name: "Chatbot",
     squadLabel: "Squad 6",
     href: "/chatbot",
     description:
-      "Mantiene conversaciones, FAQ oficial, mensajes, feedback y escalaciones humanas con notificacion.",
+      "Mantiene conversaciones, FAQ oficial, mensajes, feedback y escalaciones humanas con notificación.",
     evidence:
-      "El modulo acredita apoyo en autoservicio, base de conocimiento, conversaciones persistentes y handoffs.",
+      "El módulo acredita apoyo en autoservicio, base de conocimiento, conversaciones persistentes y handoffs.",
   },
   "Admin Master": {
     name: "Gobernanza",
     squadLabel: "Admin",
     href: "/admin",
     description:
-      "Consolida datos de Git/GitHub, Supabase, auditoria, despliegues y estado ejecutivo de la plataforma.",
+      "Consolida datos de Git/GitHub, Supabase, auditoría, despliegues y estado ejecutivo de la plataforma.",
     evidence:
-      "El modulo muestra evidencia de coordinacion, integracion de PRs, produccion y seguimiento del avance general.",
+      "El módulo muestra evidencia de coordinación, integración de PRs, producción y seguimiento del avance general.",
   },
 };
 

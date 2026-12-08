@@ -8,6 +8,8 @@ import { SubmitButton } from "@/components/forms/submit-button";
 import { DonutChart } from "@/components/charts/donut-chart";
 import { SignalTrend } from "@/components/charts/signal-trend";
 import { StackedBar } from "@/components/charts/stacked-bar";
+import { ActionFeedback } from "@/components/ui/action-feedback";
+import { feedbackUrl } from "@/lib/action-feedback";
 import { requireProfile } from "@/lib/auth/session";
 import { hasPermission, type UserRole } from "@/lib/auth/roles";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -55,6 +57,27 @@ const statusLabels: Record<AppointmentStatus, string> = {
   cancelada: "Cancelada",
   completada: "Completada",
   no_asistio: "No asistio",
+};
+
+// A2/A4 (auditoria UX 2026-12-06): la agenda mostraba las 23 citas con todos
+// sus formularios abiertos (25 pantallas en movil). Ahora va por pestañas y
+// paginada, con los formularios secundarios plegados.
+const APPOINTMENT_PAGE_SIZE = 10;
+const ACTIVE_STATUSES: AppointmentStatus[] = ["pendiente", "confirmada"];
+
+const auditEventLabels: Record<string, string> = {
+  created: "Cita solicitada",
+  status_changed: "Cambio de estado",
+  attendance_recorded: "Asistencia registrada",
+  note_added: "Seguimiento registrado",
+};
+
+const statusChipClass: Record<AppointmentStatus, string> = {
+  pendiente: "border-[var(--chart-amber)] text-on-surface",
+  confirmada: "border-primary text-primary",
+  completada: "border-tertiary text-tertiary",
+  cancelada: "border-outline-variant text-on-surface-variant",
+  no_asistio: "border-error text-error",
 };
 
 const attendanceLabels: Record<AttendanceStatus, string> = {
@@ -144,9 +167,23 @@ function canControlAppointment(
   return nextStatus === "cancelada" && appointment.student_id === profileId;
 }
 
+// A7 (auditoria UX 2026-12-06): confirmar, publicar horario, registrar
+// asistencia y seguimiento terminaban en silencio. Todas las salidas avisan.
 function citasError(message: string): never {
-  redirect(`/citas?error=${encodeURIComponent(message)}`);
+  redirect(feedbackUrl("/citas", "error", message));
 }
+
+function citasExito(message: string): never {
+  redirect(feedbackUrl("/citas", "exito", message));
+}
+
+const statusChangeSuccess: Record<AppointmentStatus, string> = {
+  pendiente: "La cita volvió a pendiente.",
+  confirmada: "Cita confirmada. El alumno recibirá el aviso.",
+  cancelada: "Cita cancelada. La otra persona recibirá el aviso.",
+  completada: "Cita marcada como completada.",
+  no_asistio: "Cita marcada como no asistió.",
+};
 
 async function createAppointment(formData: FormData) {
   "use server";
@@ -165,11 +202,11 @@ async function createAppointment(formData: FormData) {
   const reason = String(formData.get("reason") ?? "").trim();
 
   if (!tutorId || !scheduledDate || !startsAt || !endsAt) {
-    citasError("Elige tutor, dia y horario antes de enviar la solicitud.");
+    citasError("Elige tutor, día y horario antes de enviar la solicitud.");
   }
 
   if (reason.length < 10) {
-    citasError("Describe el motivo de la tutoria con al menos 10 caracteres.");
+    citasError("Describe el motivo de la tutoría con al menos 10 caracteres.");
   }
 
   const today = new Date().toISOString().slice(0, 10);
@@ -190,7 +227,7 @@ async function createAppointment(formData: FormData) {
     .maybeSingle();
 
   if (!assignment) {
-    citasError("No tienes una tutoria activa con ese tutor.");
+    citasError("No tienes una tutoría activa con ese tutor.");
   }
 
   const { data: availability } = await supabase
@@ -212,7 +249,7 @@ async function createAppointment(formData: FormData) {
     );
 
   if (!slot) {
-    citasError("Ese horario ya no esta publicado por tu tutor. Actualiza la pagina y elige otro.");
+    citasError("Ese horario ya no está publicado por tu tutor. Actualiza la página y elige otro.");
   }
 
   const modality = isAppointmentModality(slot.modality) ? slot.modality : "presencial";
@@ -287,7 +324,7 @@ async function createAppointment(formData: FormData) {
 
   revalidatePath("/citas");
   revalidatePath("/dashboard");
-  redirect("/citas?exito=Solicitud enviada. Tu tutor recibira el aviso.");
+  citasExito("Solicitud enviada. Tu tutor recibirá el aviso.");
 }
 
 async function updateAppointmentStatus(formData: FormData) {
@@ -299,7 +336,7 @@ async function updateAppointmentStatus(formData: FormData) {
   const status = String(formData.get("status") ?? "");
 
   if (!id || !isAppointmentStatus(status)) {
-    return;
+    citasError("Acción no válida para esta cita.");
   }
 
   const { data: current } = await supabase
@@ -308,12 +345,16 @@ async function updateAppointmentStatus(formData: FormData) {
     .eq("id", id)
     .maybeSingle();
 
-  if (!current || !isAllowedTransition(current.status, status)) {
-    return;
+  if (!current) {
+    citasError("No encontramos la cita o ya no tienes acceso a ella.");
+  }
+
+  if (!isAllowedTransition(current.status, status)) {
+    citasError(`La cita está ${statusLabels[current.status].toLowerCase()} y no puede pasar a ${statusLabels[status].toLowerCase()}.`);
   }
 
   if (!canControlAppointment(profile.role, profile.id, current, status)) {
-    return;
+    citasError("Tu rol no puede hacer ese cambio en la cita.");
   }
 
   const { error } = await supabase.rpc("change_appointment_status", {
@@ -323,7 +364,7 @@ async function updateAppointmentStatus(formData: FormData) {
 
   if (error) {
     console.error("Unable to change appointment status", error);
-    return;
+    citasError("No pudimos actualizar la cita. Intenta de nuevo.");
   }
 
   {
@@ -359,6 +400,7 @@ async function updateAppointmentStatus(formData: FormData) {
 
   revalidatePath("/citas");
   revalidatePath("/dashboard");
+  citasExito(statusChangeSuccess[status]);
 }
 
 async function createAvailability(formData: FormData) {
@@ -368,7 +410,7 @@ async function createAvailability(formData: FormData) {
   const supabase = await createSupabaseServerClient();
 
   if (!hasPermission(profile.role, "appointments:availability") || profile.role !== "tutor") {
-    return;
+    citasError("Solo el tutor puede publicar horarios.");
   }
 
   const dayOfWeek = Number(formData.get("day_of_week") ?? -1);
@@ -379,11 +421,21 @@ async function createAvailability(formData: FormData) {
   const location = String(formData.get("location") ?? "").trim();
   const availabilityLocation = getAvailabilityLocation(modality, location);
 
-  if (dayOfWeek < 0 || dayOfWeek > 6 || !startsAt || !endsAt || toMinutes(startsAt) >= toMinutes(endsAt) || !availabilityLocation) {
-    return;
+  if (dayOfWeek < 0 || dayOfWeek > 6 || !startsAt || !endsAt) {
+    citasError("Elige el día y las horas de inicio y fin.");
+  }
+  if (toMinutes(startsAt) >= toMinutes(endsAt)) {
+    citasError("La hora de inicio debe ser antes de la hora de fin.");
+  }
+  if (!availabilityLocation) {
+    citasError(
+      modality === "presencial"
+        ? "Indica el lugar de la sesión (al menos 3 caracteres)."
+        : "Pega el enlace de la sesión virtual; debe empezar con http:// o https://.",
+    );
   }
 
-  await supabase.from("tutor_availability").insert({
+  const { error: availabilityError } = await supabase.from("tutor_availability").insert({
     tutor_id: profile.id,
     day_of_week: dayOfWeek,
     starts_at: startsAt,
@@ -392,7 +444,13 @@ async function createAvailability(formData: FormData) {
     location: availabilityLocation,
   });
 
+  if (availabilityError) {
+    console.error("createAvailability", availabilityError);
+    citasError("No pudimos publicar el horario. Revisa que no se empalme con otro e intenta de nuevo.");
+  }
+
   revalidatePath("/citas");
+  citasExito("Horario publicado. Tus alumnos ya pueden solicitarlo.");
 }
 
 async function deactivateAvailability(formData: FormData) {
@@ -403,7 +461,7 @@ async function deactivateAvailability(formData: FormData) {
   const id = String(formData.get("id") ?? "");
 
   if (!id) {
-    return;
+    citasError("No encontramos el horario.");
   }
 
   const { data: slot } = await supabase
@@ -413,18 +471,23 @@ async function deactivateAvailability(formData: FormData) {
     .maybeSingle();
 
   if (!slot) {
-    return;
+    citasError("No encontramos el horario o ya fue retirado.");
   }
 
   const canDeactivate =
     slot.tutor_id === profile.id || hasPermission(profile.role, "appointments:oversight");
 
   if (!canDeactivate) {
-    return;
+    citasError("Solo el tutor dueño del horario puede retirarlo.");
   }
 
-  await supabase.from("tutor_availability").update({ active: false }).eq("id", id);
+  const { error } = await supabase.from("tutor_availability").update({ active: false }).eq("id", id);
+  if (error) {
+    console.error("deactivateAvailability", error);
+    citasError("No pudimos retirar el horario. Intenta de nuevo.");
+  }
   revalidatePath("/citas");
+  citasExito("Horario retirado. Ya no aparece para tus alumnos.");
 }
 
 async function createSessionNote(formData: FormData) {
@@ -437,8 +500,11 @@ async function createSessionNote(formData: FormData) {
   const agreements = String(formData.get("agreements") ?? "").trim();
   const recommendations = String(formData.get("recommendations") ?? "").trim();
 
-  if (!appointmentId || !observations) {
-    return;
+  if (!appointmentId) {
+    citasError("No encontramos la cita.");
+  }
+  if (!observations) {
+    citasError("Escribe las observaciones de la sesión antes de guardar.");
   }
 
   const { data: appointment } = await supabase
@@ -455,7 +521,7 @@ async function createSessionNote(formData: FormData) {
     );
 
   if (!canWriteNote) {
-    return;
+    citasError("Solo el tutor de la cita puede registrar su seguimiento.");
   }
 
   const { error } = await supabase.from("tutoring_session_notes").insert({
@@ -466,7 +532,12 @@ async function createSessionNote(formData: FormData) {
     recommendations: recommendations || null,
   });
 
-  if (!error) {
+  if (error) {
+    console.error("createSessionNote", error);
+    citasError("No pudimos guardar el seguimiento. Intenta de nuevo.");
+  }
+
+  {
     await supabase.from("appointment_audit_events").insert({
       appointment_id: appointmentId,
       actor_id: profile.id,
@@ -489,6 +560,7 @@ async function createSessionNote(formData: FormData) {
   }
 
   revalidatePath("/citas");
+  citasExito("Seguimiento de la sesión guardado.");
 }
 
 async function recordAttendance(formData: FormData) {
@@ -502,7 +574,7 @@ async function recordAttendance(formData: FormData) {
   const notes = String(formData.get("notes") ?? "").trim();
 
   if (!appointmentId || !isAttendanceStatus(statusValue)) {
-    return;
+    citasError("Elige cómo quedó la asistencia.");
   }
 
   const { data: appointment } = await supabase
@@ -512,7 +584,7 @@ async function recordAttendance(formData: FormData) {
     .maybeSingle();
 
   if (!appointment) {
-    return;
+    citasError("No encontramos la cita o ya no tienes acceso a ella.");
   }
 
   const canRecord =
@@ -520,7 +592,7 @@ async function recordAttendance(formData: FormData) {
     (hasPermission(profile.role, "appointments:attendance") && appointment.tutor_id === profile.id);
 
   if (!canRecord) {
-    return;
+    citasError("Solo el tutor de la cita puede registrar la asistencia.");
   }
 
   const nextAppointmentStatus: AppointmentStatus =
@@ -534,7 +606,11 @@ async function recordAttendance(formData: FormData) {
 
   if (error) {
     console.error("Unable to record appointment attendance", error);
-    return;
+    citasError(
+      error.message.includes("confirmed appointment")
+        ? "Primero confirma la cita: la asistencia solo se registra en citas confirmadas."
+        : "No pudimos registrar la asistencia. Intenta de nuevo.",
+    );
   }
 
   if (savedStatus) {
@@ -564,12 +640,13 @@ async function recordAttendance(formData: FormData) {
 
   revalidatePath("/citas");
   revalidatePath("/dashboard");
+  citasExito(`Asistencia registrada: ${attendanceLabels[statusValue].toLowerCase()}.`);
 }
 
 export default async function CitasPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string; exito?: string }>;
+  searchParams: Promise<{ error?: string; exito?: string; aviso?: string; vista?: string; pagina?: string }>;
 }) {
   const params = await searchParams;
   const profile = await requireProfile();
@@ -712,12 +789,34 @@ export default async function CitasPage({
     citas: appointments.filter((item) => item.status !== "cancelada" && getDayOfWeek(item.scheduled_date) === day).length,
   }));
 
-  const availabilityByTutor = availability.reduce<Map<string, AvailabilityRow[]>>((acc, slot) => {
-    const current = acc.get(slot.tutor_id) ?? [];
-    current.push(slot);
-    acc.set(slot.tutor_id, current);
-    return acc;
-  }, new Map());
+  const today = new Date().toISOString().slice(0, 10);
+  const view = params.vista === "historial" ? "historial" : "activas";
+  const activeAppointments = appointments.filter((item) => ACTIVE_STATUSES.includes(item.status));
+  const pastAppointments = appointments
+    .filter((item) => !ACTIVE_STATUSES.includes(item.status))
+    .sort((a, b) => `${b.scheduled_date}${b.starts_at}`.localeCompare(`${a.scheduled_date}${a.starts_at}`));
+  const viewAppointments = view === "historial" ? pastAppointments : activeAppointments;
+  const totalPages = Math.max(1, Math.ceil(viewAppointments.length / APPOINTMENT_PAGE_SIZE));
+  const requestedPage = Math.max(1, Number.parseInt(params.pagina ?? "1", 10) || 1);
+  if (viewAppointments.length > 0 && requestedPage > totalPages) {
+    redirect(`/citas?${new URLSearchParams({ ...(view === "historial" ? { vista: "historial" } : {}), pagina: String(totalPages) }).toString()}#citas-registradas`);
+  }
+  const currentPage = Math.min(requestedPage, totalPages);
+  const pageStart = (currentPage - 1) * APPOINTMENT_PAGE_SIZE;
+  const visibleAppointments = viewAppointments.slice(pageStart, pageStart + APPOINTMENT_PAGE_SIZE);
+  const listHref = (nextView: string, page = 1) => {
+    const query = new URLSearchParams();
+    if (nextView === "historial") query.set("vista", "historial");
+    if (page > 1) query.set("pagina", String(page));
+    const text = query.toString();
+    return `/citas${text ? `?${text}` : ""}#citas-registradas`;
+  };
+  const viewTabs = [
+    { key: "activas", label: profile.role === "student" ? "Próximas y por confirmar" : "Por atender", count: activeAppointments.length },
+    { key: "historial", label: "Historial", count: pastAppointments.length },
+  ];
+  const ownAvailabilityCount = availability.filter((slot) => slot.tutor_id === profile.id).length;
+  const personName = (person: ProfileSummary | null, fallback: string) => person?.full_name ?? person?.email ?? fallback;
 
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-6">
@@ -731,17 +830,7 @@ export default async function CitasPage({
         </p>
       </header>
 
-      {params.error ? (
-        <p role="alert" className="rounded-lg border border-error/40 bg-error-container/20 p-4 text-sm font-medium text-on-error-container">
-          {params.error}
-        </p>
-      ) : null}
-
-      {params.exito ? (
-        <p role="status" className="rounded-lg border border-tertiary/40 bg-tertiary-container/30 p-4 text-sm font-medium text-on-tertiary-container">
-          {params.exito}
-        </p>
-      ) : null}
+      <ActionFeedback exito={params.exito} error={params.error} aviso={params.aviso} />
 
       {appointmentsError ? (
         <div className="rounded-lg border border-error/40 bg-error-container/20 p-4 text-sm text-on-error-container">
@@ -749,53 +838,18 @@ export default async function CitasPage({
         </div>
       ) : null}
 
-      <section className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <div className="min-w-0 rounded-lg border border-outline-variant bg-surface-container p-5">
-          <p className="text-[10px] font-semibold uppercase tracking-wide text-primary">Asistencia</p>
-          <h2 className="text-sm font-bold text-on-surface">Tutorías registradas</h2>
-          <div className="mt-4">
-            <DonutChart slices={attendanceSlices} centerLabel="registros" size={130} emptyLabel="Aún no hay asistencias registradas." />
-          </div>
-        </div>
-        <div className="min-w-0 rounded-lg border border-outline-variant bg-surface-container p-5">
-          <p className="text-[10px] font-semibold uppercase tracking-wide text-primary">Estado</p>
-          <h2 className="text-sm font-bold text-on-surface">Citas por estado</h2>
-          <p className="mt-3 text-3xl font-black text-on-surface">{appointments.length}<span className="ml-1 text-sm font-semibold text-on-surface-variant">citas en total</span></p>
-          <StackedBar className="mt-4" segments={statusSegments} emptyLabel="Sin citas registradas." />
-        </div>
-        <div className="min-w-0 rounded-lg border border-outline-variant bg-surface-container p-5">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <div>
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-primary">Demanda</p>
-              <h2 className="text-sm font-bold text-on-surface">Por día de la semana</h2>
-            </div>
-            <ul className="flex flex-wrap gap-3 text-[11px] text-on-surface-variant">
-              {[["Bloques", "var(--outline)"], ["Citas", "var(--primary)"]].map(([label, color]) => <li key={label} className="flex items-center gap-1.5"><span className="inline-block size-2 rounded-full" style={{ backgroundColor: color }} aria-hidden />{label}</li>)}
-            </ul>
-          </div>
-          <div className="mt-3">
-            <SignalTrend
-              data={weekdayDemand}
-              height={150}
-              stacked={false}
-              emptyLabel="Sin bloques publicados ni citas agendadas."
-              series={[
-                { key: "bloques", label: "Bloques disponibles", color: "var(--outline)" },
-                { key: "citas", label: "Citas agendadas", color: "var(--primary)" },
-              ]}
-            />
-          </div>
-        </div>
-      </section>
-
-      <div className="grid gap-6 lg:grid-cols-[1fr_1.6fr]">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_1.6fr]">
         <div className="space-y-6">
         {canManageOwnAvailability ? (
-          <form action={createAvailability} className="rounded-lg border border-outline-variant bg-surface-container p-5">
-            <h2 className="text-sm font-semibold uppercase text-on-surface-variant">Mi disponibilidad</h2>
+          <details open={ownAvailabilityCount === 0} className="group rounded-lg border border-outline-variant bg-surface-container p-5">
+            <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-3 text-sm font-semibold text-on-surface">
+              <span>Publicar horario de tutoría</span>
+              <span className="text-xs font-normal text-on-surface-variant">{ownAvailabilityCount} bloques activos</span>
+            </summary>
+          <form action={createAvailability}>
             <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="block text-xs font-medium text-on-surface-variant">
-                Dia
+                Día
                 <select name="day_of_week" className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface">
                   {dayLabels.map((label, index) => (
                     <option key={label} value={index}>{label}</option>
@@ -818,10 +872,11 @@ export default async function CitasPage({
               Guardar disponibilidad
             </SubmitButton>
           </form>
+          </details>
         ) : null}
 
         {canCreateAppointments ? (
-        <form action={createAppointment} className="rounded-lg border border-outline-variant bg-surface-container p-5">
+        <form id="nueva-cita" action={createAppointment} className="scroll-mt-20 rounded-lg border border-outline-variant bg-surface-container p-5">
           <h2 className="text-sm font-semibold uppercase text-on-surface-variant">Nueva cita</h2>
 
           {assignments.length === 0 ? (
@@ -850,198 +905,236 @@ export default async function CitasPage({
             Solicitar cita
           </SubmitButton>
         </form>
-        ) : (
+        ) : profile.role === "tutor" ? null : (
           <section className="rounded-lg border border-outline-variant bg-surface-container p-5">
             <h2 className="text-sm font-semibold uppercase text-on-surface-variant">Rol en agenda</h2>
             <p className="mt-3 text-sm text-on-surface-variant">
-              {profile.role === "tutor"
-                ? "Tu flujo es publicar disponibilidad, confirmar citas, registrar asistencia, supervisar agenda y desactivar bloques cuando sea necesario."
-                : "El administrador conserva visibilidad operativa y auditoria de agenda."}
+              El administrador conserva visibilidad operativa y auditoría de la agenda.
             </p>
           </section>
         )}
         </div>
 
-        <section className="rounded-lg border border-outline-variant bg-surface-container p-5">
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="text-sm font-semibold uppercase text-on-surface-variant">Citas registradas</h2>
-            <span className="text-xs text-on-surface-variant">{appointments.length} visibles</span>
+        <section id="citas-registradas" className="min-w-0 scroll-mt-20 rounded-lg border border-outline-variant bg-surface-container p-5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-sm font-semibold uppercase text-on-surface-variant">
+              {profile.role === "student" ? "Mis citas" : "Agenda de citas"}
+            </h2>
+            <span className="text-xs text-on-surface-variant">
+              {viewAppointments.length === 0
+                ? "Sin citas"
+                : `${pageStart + 1}-${pageStart + visibleAppointments.length} de ${viewAppointments.length}`}
+            </span>
           </div>
 
+          <nav aria-label="Vistas de la agenda" className="mt-3 flex flex-wrap gap-2">
+            {viewTabs.map((tab) => (
+              <a
+                key={tab.key}
+                href={listHref(tab.key)}
+                aria-current={view === tab.key ? "page" : undefined}
+                className={`inline-flex min-h-11 items-center gap-2 rounded-full border px-4 text-xs font-semibold ${
+                  view === tab.key
+                    ? "border-primary bg-primary/10 text-primary"
+                    : "border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary"
+                }`}
+              >
+                {tab.label}
+                <span className="rounded-full bg-surface px-2 py-0.5 text-xs">{tab.count}</span>
+              </a>
+            ))}
+          </nav>
+
           <div className="mt-4 space-y-3">
-            {appointments.length === 0 && !appointmentsError ? (
+            {viewAppointments.length === 0 && !appointmentsError ? (
               <p className="rounded border border-outline-variant bg-surface p-4 text-sm text-on-surface-variant">
-                No hay citas visibles para tu usuario.
+                {view === "historial"
+                  ? "Aún no hay citas completadas o canceladas."
+                  : profile.role === "student"
+                    ? "No tienes citas próximas. Pide una tutoría desde el formulario."
+                    : "No hay citas por atender."}
               </p>
             ) : null}
 
-            {appointments.map((item) => (
-              <article key={item.id} className="rounded border border-outline-variant bg-surface p-4">
-                {(() => {
-                  const sessionNote = notesByAppointment.get(item.id);
-                  const attendanceRecord = attendanceByAppointment.get(item.id);
-                  const itemAudit = auditByAppointment.get(item.id) ?? [];
-                  return (
-                    <>
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold text-on-surface">
-                      {item.scheduled_date} | {item.starts_at.slice(0, 5)}-{item.ends_at.slice(0, 5)}
-                    </h3>
-                    <p className="mt-1 text-xs text-on-surface-variant">
-                      {item.tutor?.full_name ?? item.tutor?.email ?? `Tutor ${item.tutor_id.slice(0, 8)}`}
-                      {" | "}
-                      {item.student?.full_name ?? item.student?.email ?? `Estudiante ${item.student_id.slice(0, 8)}`}
+            {visibleAppointments.map((item) => {
+              const sessionNote = notesByAppointment.get(item.id);
+              const attendanceRecord = attendanceByAppointment.get(item.id);
+              const itemAudit = auditByAppointment.get(item.id) ?? [];
+              const isStaffForItem = canOverseeAppointments || item.tutor_id === profile.id;
+              const isParticipant = isStaffForItem || item.student_id === profile.id;
+              const isPastDue = ACTIVE_STATUSES.includes(item.status) && item.scheduled_date < today;
+              const counterpart = profile.role === "student"
+                ? `Tutor: ${personName(item.tutor, `Tutor ${item.tutor_id.slice(0, 8)}`)}`
+                : profile.id === item.tutor_id
+                  ? `Alumno: ${personName(item.student, `Estudiante ${item.student_id.slice(0, 8)}`)}`
+                  : `${personName(item.tutor, "Tutor")} con ${personName(item.student, "estudiante")}`;
+              return (
+                <article key={item.id} className="min-w-0 rounded border border-outline-variant bg-surface p-4">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+                    <span className={`rounded-full border px-2 py-0.5 uppercase ${statusChipClass[item.status]}`}>
+                      {statusLabels[item.status]}
+                    </span>
+                    {isPastDue ? (
+                      <span className="rounded-full border border-error px-2 py-0.5 uppercase text-error">Fecha pasada</span>
+                    ) : null}
+                    <span className="rounded-full border border-outline-variant px-2 py-0.5 text-on-surface-variant">
+                      {item.modality === "virtual" ? "Virtual" : "Presencial"}
+                    </span>
+                  </div>
+                  <h3 className="mt-2 text-sm font-semibold text-on-surface">
+                    {item.scheduled_date} · {item.starts_at.slice(0, 5)}-{item.ends_at.slice(0, 5)}
+                  </h3>
+                  <p className="mt-1 text-xs text-on-surface-variant [overflow-wrap:anywhere]">{counterpart}</p>
+                  <p className="mt-2 line-clamp-3 text-sm text-on-surface-variant [overflow-wrap:anywhere]">{item.reason}</p>
+                  {item.location || item.meeting_url ? (
+                    <p className="mt-1 text-xs text-on-surface-variant [overflow-wrap:anywhere]">
+                      {item.location ?? ""}
+                      {item.location && item.meeting_url ? " · " : ""}
+                      {item.meeting_url && isHttpUrl(item.meeting_url) ? (
+                        <a href={item.meeting_url} target="_blank" rel="noreferrer" className="text-primary underline">Enlace de la reunión</a>
+                      ) : (item.meeting_url ?? "")}
                     </p>
-                  </div>
-                  <span className="rounded bg-surface-container-highest px-2 py-1 text-[10px] font-semibold uppercase text-primary">
-                    {statusLabels[item.status]}
-                  </span>
-                </div>
-                <p className="mt-3 text-sm text-on-surface-variant">{item.reason}</p>
-                <p className="mt-2 text-xs text-on-surface-variant">
-                  {item.modality}
-                  {item.location ? ` | ${item.location}` : ""}
-                  {item.meeting_url ? ` | ${item.meeting_url}` : ""}
-                </p>
-                {(availabilityByTutor.get(item.tutor_id) ?? []).length > 0 ? (
-                  <div className="mt-3 rounded border border-outline-variant bg-surface-container p-3">
-                    <p className="text-xs font-semibold uppercase text-on-surface-variant">Disponibilidad del tutor</p>
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      {(availabilityByTutor.get(item.tutor_id) ?? []).map((slot) => (
-                        <span key={slot.id} className="rounded bg-surface-container-highest px-2 py-1 text-[11px] text-on-surface-variant">
-                          {dayLabels[slot.day_of_week]} {slot.starts_at.slice(0, 5)}-{slot.ends_at.slice(0, 5)} · {slot.modality}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
+                  ) : null}
 
-                {(canOverseeAppointments || item.tutor_id === profile.id || item.student_id === profile.id) ? (
-                  <form action={updateAppointmentStatus} className="mt-4 flex flex-wrap gap-2">
-                    <input type="hidden" name="id" value={item.id} />
-                    {(canOverseeAppointments || item.tutor_id === profile.id) ? (
-                      <>
-                        {item.status === "pendiente" ? (
-                        <SubmitButton name="status" value="confirmada" className="rounded border border-primary px-3 py-2 text-xs font-semibold text-primary disabled:opacity-60" pendingLabel="Confirmando...">
+                  {isParticipant && ACTIVE_STATUSES.includes(item.status) ? (
+                    <form action={updateAppointmentStatus} className="mt-3 flex flex-wrap gap-2">
+                      <input type="hidden" name="id" value={item.id} />
+                      {isStaffForItem && item.status === "pendiente" ? (
+                        <SubmitButton name="status" value="confirmada" className="min-h-11 rounded bg-primary-container px-4 text-xs font-semibold text-on-primary-container disabled:opacity-60" pendingLabel="Confirmando...">
                           Confirmar
                         </SubmitButton>
-                        ) : null}
-                        {item.status === "confirmada" ? (
-                        <SubmitButton name="status" value="completada" className="rounded border border-outline-variant px-3 py-2 text-xs font-semibold text-on-surface-variant disabled:opacity-60" pendingLabel="Completando...">
-                          Completar
+                      ) : null}
+                      {isStaffForItem && item.status === "confirmada" ? (
+                        <SubmitButton name="status" value="completada" className="min-h-11 rounded border border-primary px-4 text-xs font-semibold text-primary disabled:opacity-60" pendingLabel="Guardando...">
+                          Marcar completada
                         </SubmitButton>
-                        ) : null}
-                      </>
-                    ) : null}
-                    {item.status === "pendiente" || item.status === "confirmada" ? (
-                    <SubmitButton name="status" value="cancelada" className="rounded border border-error px-3 py-2 text-xs font-semibold text-error disabled:opacity-60" pendingLabel="Cancelando...">
-                      Cancelar
-                    </SubmitButton>
-                    ) : null}
-                  </form>
-                ) : null}
-                {attendanceRecord ? (
-                  <div className="mt-4 rounded border border-outline-variant bg-surface-container p-3">
-                    <p className="text-xs font-semibold uppercase text-on-surface-variant">Asistencia</p>
-                    <p className="mt-2 text-sm font-semibold text-on-surface">{attendanceLabels[attendanceRecord.status]}</p>
-                    {attendanceRecord.notes ? (
-                      <p className="mt-1 text-xs text-on-surface-variant">{attendanceRecord.notes}</p>
-                    ) : null}
-                    <p className="mt-2 text-[11px] text-on-surface-variant">
-                      Registro: {attendanceRecord.recorder?.full_name ?? attendanceRecord.recorder?.email ?? "Personal del equipo"}
-                      {attendanceRecord.recorded_at ? ` | ${new Date(attendanceRecord.recorded_at).toLocaleString("es-MX")}` : ""}
-                    </p>
-                  </div>
-                ) : (canOverseeAppointments || item.tutor_id === profile.id) && item.status === "confirmada" ? (
-                  <form action={recordAttendance} className="mt-4 rounded border border-outline-variant bg-surface-container p-3">
-                    <input type="hidden" name="appointment_id" value={item.id} />
-                    <p className="text-xs font-semibold uppercase text-on-surface-variant">Registrar asistencia</p>
-                    <div className="mt-3 grid gap-2 sm:grid-cols-[180px_1fr]">
-                      <select name="attendance_status" className="rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface">
-                        <option value="attended">Asistio</option>
-                        <option value="no_show">No asistio</option>
-                        <option value="excused_absence">Ausencia justificada</option>
-                      </select>
-                      <input
-                        name="notes"
-                        placeholder="Nota breve de asistencia"
-                        className="rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface"
-                      />
-                    </div>
-                    <SubmitButton className="mt-3 rounded bg-primary-container px-3 py-2 text-xs font-semibold text-on-primary-container disabled:opacity-60" pendingLabel="Guardando...">
-                      Guardar asistencia
-                    </SubmitButton>
-                  </form>
-                ) : null}
-                {sessionNote ? (
-                  <div className="mt-4 rounded border border-outline-variant bg-surface-container p-3">
-                    <p className="text-xs font-semibold uppercase text-on-surface-variant">Seguimiento</p>
-                    <p className="mt-2 text-sm text-on-surface-variant">{sessionNote.observations}</p>
-                    {sessionNote.agreements ? (
-                      <p className="mt-2 text-xs text-on-surface-variant">Acuerdos: {sessionNote.agreements}</p>
-                    ) : null}
-                    {sessionNote.recommendations ? (
-                      <p className="mt-1 text-xs text-on-surface-variant">Recomendaciones: {sessionNote.recommendations}</p>
-                    ) : null}
-                    <p className="mt-2 text-[11px] text-on-surface-variant">
-                      Capturo: {sessionNote.author?.full_name ?? sessionNote.author?.email ?? "Personal del equipo"}
-                    </p>
-                  </div>
-                ) : (canOverseeAppointments || item.tutor_id === profile.id) && item.status === "completada" ? (
-                  <form action={createSessionNote} className="mt-4 rounded border border-outline-variant bg-surface-container p-3">
-                    <input type="hidden" name="appointment_id" value={item.id} />
-                    <p className="text-xs font-semibold uppercase text-on-surface-variant">Registrar seguimiento</p>
-                    <textarea
-                      name="observations"
-                      required
-                      rows={3}
-                      placeholder="Observaciones de la sesion"
-                      className="mt-3 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface"
-                    />
-                    <input
-                      name="agreements"
-                      placeholder="Acuerdos"
-                      className="mt-2 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface"
-                    />
-                    <input
-                      name="recommendations"
-                      placeholder="Recomendaciones"
-                      className="mt-2 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface"
-                    />
-                    <SubmitButton className="mt-3 rounded bg-primary-container px-3 py-2 text-xs font-semibold text-on-primary-container disabled:opacity-60" pendingLabel="Guardando...">
-                      Guardar seguimiento
-                    </SubmitButton>
-                  </form>
-                ) : null}
-                {itemAudit.length > 0 ? (
-                  <details className="mt-4 rounded border border-outline-variant bg-surface-container p-3">
-                    <summary className="cursor-pointer text-xs font-semibold uppercase text-on-surface-variant">
-                      Bitacora ({itemAudit.length})
-                    </summary>
-                    <div className="mt-3 space-y-2">
-                      {itemAudit.map((event) => (
-                        <div key={event.id} className="border-t border-outline-variant pt-2 first:border-t-0 first:pt-0">
-                          <p className="text-xs text-on-surface-variant">
-                            {event.event_type}
-                            {event.from_status && event.to_status ? ` · ${statusLabels[event.from_status]} -> ${statusLabels[event.to_status]}` : ""}
-                          </p>
-                          {event.note ? <p className="mt-1 text-sm text-on-surface-variant">{event.note}</p> : null}
-                          <p className="mt-1 text-[11px] text-on-surface-variant">
-                            {event.actor?.full_name ?? event.actor?.email ?? "Sistema"}
-                            {event.created_at ? ` | ${new Date(event.created_at).toLocaleString("es-MX")}` : ""}
-                          </p>
+                      ) : null}
+                      <SubmitButton name="status" value="cancelada" className="min-h-11 rounded border border-error px-4 text-xs font-semibold text-error disabled:opacity-60" pendingLabel="Cancelando...">
+                        Cancelar cita
+                      </SubmitButton>
+                    </form>
+                  ) : null}
+
+                  {!attendanceRecord && isStaffForItem && item.status === "confirmada" ? (
+                    <details className="mt-3 rounded border border-outline-variant bg-surface-container px-3">
+                      <summary className="flex min-h-11 cursor-pointer items-center text-xs font-semibold text-on-surface">
+                        Registrar asistencia
+                      </summary>
+                      <form action={recordAttendance} className="pb-3">
+                        <input type="hidden" name="appointment_id" value={item.id} />
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[180px_1fr]">
+                          <label className="block text-xs font-medium text-on-surface-variant">
+                            Asistencia
+                            <select name="attendance_status" className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface">
+                              <option value="attended">Asistió</option>
+                              <option value="no_show">No asistió</option>
+                              <option value="excused_absence">Ausencia justificada</option>
+                            </select>
+                          </label>
+                          <label className="block text-xs font-medium text-on-surface-variant">
+                            Nota (opcional)
+                            <input name="notes" className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" />
+                          </label>
                         </div>
-                      ))}
-                    </div>
-                  </details>
-                ) : null}
-                    </>
-                  );
-                })()}
-              </article>
-            ))}
+                        <SubmitButton className="mt-3 min-h-11 rounded bg-primary-container px-4 text-xs font-semibold text-on-primary-container disabled:opacity-60" pendingLabel="Guardando...">
+                          Guardar asistencia
+                        </SubmitButton>
+                      </form>
+                    </details>
+                  ) : null}
+
+                  {!sessionNote && isStaffForItem && item.status === "completada" ? (
+                    <details className="mt-3 rounded border border-outline-variant bg-surface-container px-3">
+                      <summary className="flex min-h-11 cursor-pointer items-center text-xs font-semibold text-on-surface">
+                        Registrar seguimiento de la sesión
+                      </summary>
+                      <form action={createSessionNote} className="space-y-2 pb-3">
+                        <input type="hidden" name="appointment_id" value={item.id} />
+                        <label className="block text-xs font-medium text-on-surface-variant">
+                          Observaciones
+                          <textarea name="observations" required rows={3} className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" />
+                        </label>
+                        <label className="block text-xs font-medium text-on-surface-variant">
+                          Acuerdos (opcional)
+                          <input name="agreements" className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" />
+                        </label>
+                        <label className="block text-xs font-medium text-on-surface-variant">
+                          Recomendaciones (opcional)
+                          <input name="recommendations" className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" />
+                        </label>
+                        <SubmitButton className="min-h-11 rounded bg-primary-container px-4 text-xs font-semibold text-on-primary-container disabled:opacity-60" pendingLabel="Guardando...">
+                          Guardar seguimiento
+                        </SubmitButton>
+                      </form>
+                    </details>
+                  ) : null}
+
+                  {attendanceRecord || sessionNote || itemAudit.length > 0 ? (
+                    <details className="mt-3 rounded border border-outline-variant bg-surface-container px-3">
+                      <summary className="flex min-h-11 cursor-pointer items-center text-xs font-semibold text-on-surface">
+                        Detalle e historial ({itemAudit.length})
+                      </summary>
+                      <div className="space-y-3 pb-3">
+                        {attendanceRecord ? (
+                          <div>
+                            <p className="text-xs font-semibold uppercase text-on-surface-variant">Asistencia</p>
+                            <p className="mt-1 text-sm font-semibold text-on-surface">{attendanceLabels[attendanceRecord.status]}</p>
+                            {attendanceRecord.notes ? <p className="mt-1 text-xs text-on-surface-variant">{attendanceRecord.notes}</p> : null}
+                            <p className="mt-1 text-xs text-on-surface-variant">
+                              Registró: {personName(attendanceRecord.recorder, "Personal del equipo")}
+                              {attendanceRecord.recorded_at ? ` · ${new Date(attendanceRecord.recorded_at).toLocaleString("es-MX")}` : ""}
+                            </p>
+                          </div>
+                        ) : null}
+                        {sessionNote ? (
+                          <div>
+                            <p className="text-xs font-semibold uppercase text-on-surface-variant">Seguimiento</p>
+                            <p className="mt-1 text-sm text-on-surface-variant [overflow-wrap:anywhere]">{sessionNote.observations}</p>
+                            {sessionNote.agreements ? <p className="mt-1 text-xs text-on-surface-variant">Acuerdos: {sessionNote.agreements}</p> : null}
+                            {sessionNote.recommendations ? <p className="mt-1 text-xs text-on-surface-variant">Recomendaciones: {sessionNote.recommendations}</p> : null}
+                            <p className="mt-1 text-xs text-on-surface-variant">Capturó: {personName(sessionNote.author, "Personal del equipo")}</p>
+                          </div>
+                        ) : null}
+                        {itemAudit.length > 0 ? (
+                          <ol className="space-y-2">
+                            {itemAudit.map((event) => (
+                              <li key={event.id} className="border-t border-outline-variant pt-2 first:border-t-0 first:pt-0">
+                                <p className="text-xs text-on-surface">
+                                  {auditEventLabels[event.event_type] ?? "Movimiento"}
+                                  {event.from_status && event.to_status ? `: ${statusLabels[event.from_status]} → ${statusLabels[event.to_status]}` : ""}
+                                </p>
+                                {event.note ? <p className="mt-1 text-xs text-on-surface-variant [overflow-wrap:anywhere]">{event.note}</p> : null}
+                                <p className="mt-1 text-xs text-on-surface-variant">
+                                  {personName(event.actor, "Sistema")}
+                                  {event.created_at ? ` · ${new Date(event.created_at).toLocaleString("es-MX")}` : ""}
+                                </p>
+                              </li>
+                            ))}
+                          </ol>
+                        ) : null}
+                      </div>
+                    </details>
+                  ) : null}
+                </article>
+              );
+            })}
           </div>
+
+          {totalPages > 1 ? (
+            <nav aria-label="Páginas de citas" className="mt-4 flex items-center justify-between gap-2">
+              {currentPage > 1 ? (
+                <a href={listHref(view, currentPage - 1)} className="inline-flex min-h-11 items-center rounded border border-outline-variant px-4 text-xs font-semibold text-on-surface hover:border-primary">
+                  Anteriores
+                </a>
+              ) : <span />}
+              <span className="text-xs text-on-surface-variant">Página {currentPage} de {totalPages}</span>
+              {currentPage < totalPages ? (
+                <a href={listHref(view, currentPage + 1)} className="inline-flex min-h-11 items-center rounded border border-outline-variant px-4 text-xs font-semibold text-on-surface hover:border-primary">
+                  Siguientes
+                </a>
+              ) : <span />}
+            </nav>
+          ) : null}
         </section>
       </div>
 
@@ -1075,6 +1168,47 @@ export default async function CitasPage({
               ) : null}
             </article>
           ))}
+        </div>
+      </section>
+
+      {/* A5 (auditoria UX 2026-12-06): las graficas iban antes de "Nueva cita" y
+          de la agenda; ahora van despues del trabajo. */}
+      <section className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <div className="min-w-0 rounded-lg border border-outline-variant bg-surface-container p-5">
+          <p className="text-xs font-semibold uppercase tracking-wide text-primary">Asistencia</p>
+          <h2 className="text-sm font-bold text-on-surface">Tutorías registradas</h2>
+          <div className="mt-4">
+            <DonutChart slices={attendanceSlices} centerLabel="registros" size={130} emptyLabel="Aún no hay asistencias registradas." />
+          </div>
+        </div>
+        <div className="min-w-0 rounded-lg border border-outline-variant bg-surface-container p-5">
+          <p className="text-xs font-semibold uppercase tracking-wide text-primary">Estado</p>
+          <h2 className="text-sm font-bold text-on-surface">Citas por estado</h2>
+          <p className="mt-3 text-3xl font-black text-on-surface">{appointments.length}<span className="ml-1 text-sm font-semibold text-on-surface-variant">citas en total</span></p>
+          <StackedBar className="mt-4" segments={statusSegments} emptyLabel="Sin citas registradas." />
+        </div>
+        <div className="min-w-0 rounded-lg border border-outline-variant bg-surface-container p-5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-primary">Demanda</p>
+              <h2 className="text-sm font-bold text-on-surface">Por día de la semana</h2>
+            </div>
+            <ul className="flex flex-wrap gap-3 text-xs text-on-surface-variant">
+              {[["Bloques", "var(--outline)"], ["Citas", "var(--primary)"]].map(([label, color]) => <li key={label} className="flex items-center gap-1.5"><span className="inline-block size-2 rounded-full" style={{ backgroundColor: color }} aria-hidden />{label}</li>)}
+            </ul>
+          </div>
+          <div className="mt-3">
+            <SignalTrend
+              data={weekdayDemand}
+              height={150}
+              stacked={false}
+              emptyLabel="Sin bloques publicados ni citas agendadas."
+              series={[
+                { key: "bloques", label: "Bloques disponibles", color: "var(--outline)" },
+                { key: "citas", label: "Citas agendadas", color: "var(--primary)" },
+              ]}
+            />
+          </div>
         </div>
       </section>
     </div>

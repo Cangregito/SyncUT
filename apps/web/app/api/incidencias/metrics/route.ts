@@ -7,10 +7,6 @@ export const dynamic = "force-dynamic";
 type IncidentPriority = "alta" | "media" | "baja";
 type IncidentStatus = "abierta" | "en_proceso" | "resuelta" | "cerrada";
 
-type IncidentMetricRow = {
-  priority: IncidentPriority;
-  status: IncidentStatus;
-};
 
 const prioritySeed: Record<IncidentPriority, number> = {
   alta: 0,
@@ -37,38 +33,40 @@ export async function GET() {
     return NextResponse.json({ error: "No autenticado" }, { status: 401 });
   }
 
-  const { data, error } = await supabase
-    .from("incidents")
-    .select("priority, status");
+  // A3 (auditoria UX 2026-12-06): antes se traian todas las filas y PostgREST
+  // las corta en max_rows sin avisar. incident_metrics() agrega en la base con
+  // el alcance RLS de quien consulta, igual que la pagina de Incidencias.
+  const { data, error } = await supabase.rpc("incident_metrics");
 
   if (error) {
     console.error("GET /api/incidencias/metrics", error);
-    return NextResponse.json({ error: "No fue posible calcular las metricas." }, { status: 500 });
+    return NextResponse.json({ error: "No fue posible calcular las métricas." }, { status: 500 });
   }
-
-  const rows = (data ?? []) as IncidentMetricRow[];
 
   const byPriority = { ...prioritySeed };
   const byStatus = { ...statusSeed };
+  const semaphore = { rojo: 0, amarillo: 0, verde: 0 };
+  let total = 0;
+  let overdue = 0;
 
-  for (const row of rows) {
-    byPriority[row.priority] += 1;
-    byStatus[row.status] += 1;
+  for (const row of data ?? []) {
+    const count = Number(row.total);
+    const priority = row.priority as IncidentPriority;
+    const status = row.status as IncidentStatus;
+    const active = status === "abierta" || status === "en_proceso";
+    total += count;
+    overdue += Number(row.overdue);
+    byPriority[priority] += count;
+    byStatus[status] += count;
+    if (active && priority === "alta") semaphore.rojo += count;
+    if (active && priority === "media") semaphore.amarillo += count;
+    if (!active) semaphore.verde += count;
   }
-
-  const activeRows = rows.filter((row) =>
-    ["abierta", "en_proceso"].includes(row.status),
-  );
-
-  const semaphore = {
-    rojo: activeRows.filter((row) => row.priority === "alta").length,
-    amarillo: activeRows.filter((row) => row.priority === "media").length,
-    verde: rows.filter((row) => ["resuelta", "cerrada"].includes(row.status)).length,
-  };
 
   return NextResponse.json({
     data: {
-      total: rows.length,
+      total,
+      overdue,
       byPriority,
       byStatus,
       semaphore,

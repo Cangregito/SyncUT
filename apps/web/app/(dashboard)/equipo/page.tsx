@@ -4,6 +4,7 @@ import Link from "next/link";
 import type { Tables } from "@plataforma/types";
 
 import { HealthGauge } from "@/components/charts/health-gauge";
+import { DeliveryPicker, type DeliveryOption } from "@/components/justifications/delivery-picker";
 import { ProgressRing } from "@/components/charts/progress-ring";
 import { SignalTrend } from "@/components/charts/signal-trend";
 import { StackedBar } from "@/components/charts/stacked-bar";
@@ -95,8 +96,23 @@ async function createTeam(formData: FormData) {
     redirect("/equipo?error=forbidden");
   }
 
-  const name = String(formData.get("name") ?? "").trim() || "Equipo tutorial";
+  // Bajos (auditoria UX 2026-12-06): sin nombre, todos los equipos se llamaban
+  // "Equipo tutorial" y en la lista no habia forma de distinguirlos.
+  const name = String(formData.get("name") ?? "").trim().replace(/\s+/g, " ");
+  if (name.length < 3) {
+    redirect(`/equipo?error=${encodeURIComponent("Ponle nombre al equipo, por ejemplo el grupo o la carrera.")}`);
+  }
   const supabase = await createSupabaseServerClient();
+  const { data: sameName } = await supabase
+    .from("tutor_teams")
+    .select("id")
+    .eq("tutor_id", profile.id)
+    // ilike sin comodines: % y _ del nombre se comparan literalmente.
+    .ilike("name", name.replace(/[\\%_]/g, "\\$&"))
+    .limit(1);
+  if (sameName?.length) {
+    redirect(`/equipo?error=${encodeURIComponent(`Ya tienes un equipo llamado "${name}". Usa otro nombre, por ejemplo con el grupo o el cuatrimestre.`)}`);
+  }
   const { error } = await supabase.rpc("create_tutor_team", { p_name: name });
 
   if (error) {
@@ -253,6 +269,11 @@ export default async function EquipoTutorialPage({
     .order("created_at", { ascending: false });
 
   const teams = (teamsData ?? []) as unknown as TutorTeam[];
+  // Si dos equipos se llaman igual, el codigo de union los distingue.
+  const nameCounts = new Map<string, number>();
+  for (const team of teams) nameCounts.set(team.name.trim().toLowerCase(), (nameCounts.get(team.name.trim().toLowerCase()) ?? 0) + 1);
+  const teamLabel = (team: { name: string; join_code: string }) =>
+    (nameCounts.get(team.name.trim().toLowerCase()) ?? 0) > 1 ? `${team.name} · ${team.join_code}` : team.name;
   const requestedTeam = params.team ? teams.find((team) => team.id === params.team) : null;
   const activeTeam = requestedTeam ?? teams.find((team) => team.is_active) ?? teams[0] ?? null;
   const studentTeam = profile.role === "student" ? activeTeam : null;
@@ -329,10 +350,10 @@ export default async function EquipoTutorialPage({
   const emptyHealth: TeamHealth = { level: 'green', score: 0, weekly: [], byStudent: [], incidents: 0, highOpen: 0, justifications: 0, absences: 0 };
   const healthCopy = { red: 'Requiere atención', yellow: 'En observación', green: 'Estable' } as const;
   const healthComposition = (health: TeamHealth) => [
-    { label: 'Incidencias', value: health.incidents * 2, color: 'var(--error)', hint: `${health.incidents} ×2` },
-    { label: 'Alta prioridad abiertas', value: health.highOpen * 2, color: 'var(--chart-amber)', hint: `${health.highOpen} ×2` },
-    { label: 'Justificantes', value: health.justifications, color: 'var(--primary)', hint: `${health.justifications} ×1` },
-    { label: 'Inasistencias a tutoría', value: health.absences * 2, color: 'var(--chart-sky)', hint: `${health.absences} ×2` },
+    { label: 'Incidencias', value: health.incidents * 2, color: 'var(--error)', hint: `${health.incidents} × 2 pts` },
+    { label: 'Alta prioridad abiertas', value: health.highOpen * 2, color: 'var(--chart-amber)', hint: `${health.highOpen} × 2 pts` },
+    { label: 'Justificantes', value: health.justifications, color: 'var(--primary)', hint: `${health.justifications} × 1 pt` },
+    { label: 'Inasistencias a tutoría', value: health.absences * 2, color: 'var(--chart-sky)', hint: `${health.absences} × 2 pts` },
   ];
   const activeHealth = activeTeam ? teamHealth.get(activeTeam.id) ?? emptyHealth : emptyHealth;
 
@@ -344,10 +365,21 @@ export default async function EquipoTutorialPage({
   const activeMembersCount = activeStudentIds.length;
   const [{data:linkedTeacherData},{data:approvedData}]=activeTeam&&canManageTeam?await Promise.all([
     supabase.from("tutor_team_teachers" as "notifications").select("teacher_id,teacher:profiles!tutor_team_teachers_teacher_id_fkey(full_name,email)").eq("team_id" as "id",activeTeam.id),
-    activeStudentIds.length?supabase.from("justifications").select("id,folio,title,student_id,student:profiles!justifications_student_id_fkey(full_name,email)").in("student_id",activeStudentIds).eq("status","approved") : Promise.resolve({data:[]}),
+    activeStudentIds.length?supabase.from("justifications").select("id,folio,title,student_id,student:profiles!justifications_student_id_fkey(full_name,email)").in("student_id",activeStudentIds).eq("status","approved").order("updated_at",{ascending:false}) : Promise.resolve({data:[]}),
   ]):[{data:[]},{data:[]}];
   const linkedTeachers=(linkedTeacherData??[]) as unknown as Array<{teacher_id:string;teacher:{full_name:string|null;email:string}|null}>;
   const approvedJustifications=(approvedData??[]) as unknown as Array<{id:string;folio:string;title:string;student_id:string;student:{full_name:string|null;email:string}|null}>;
+  const {data:deliveryData}=approvedJustifications.length
+    ? await supabase.from("justification_teacher_deliveries" as "notifications").select("justification_id,teacher_id,status,teacher:profiles!justification_teacher_deliveries_teacher_id_fkey(full_name,email)").in("justification_id" as "id",approvedJustifications.map((item)=>item.id))
+    : {data:[]};
+  const deliveries=(deliveryData??[]) as unknown as Array<{justification_id:string;teacher_id:string;status:string;teacher:{full_name:string|null;email:string}|null}>;
+  const deliveryOptions:DeliveryOption[]=approvedJustifications.map((item)=>({
+    id:item.id,
+    folio:item.folio,
+    title:item.title,
+    studentName:item.student?.full_name??item.student?.email??"Alumno",
+    sentTo:deliveries.filter((delivery)=>delivery.justification_id===item.id).map((delivery)=>({name:delivery.teacher?.full_name??delivery.teacher?.email??"Docente",received:delivery.status==="received"})),
+  }));
 
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-6">
@@ -377,7 +409,7 @@ export default async function EquipoTutorialPage({
 
       {requestedTeam ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-outline-variant bg-surface-container p-4">
-          <div className="flex items-center gap-3"><Link href="/equipo" className="grid h-9 w-9 place-items-center rounded-full border border-outline-variant text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface" aria-label="Volver a mis equipos"><span className="material-symbols-outlined">arrow_back</span></Link><div><p className="text-[10px] font-semibold uppercase text-primary">Espacio de trabajo</p><p className="font-bold text-on-surface">{requestedTeam.name}</p></div></div>
+          <div className="flex items-center gap-3"><Link href="/equipo" className="grid size-11 shrink-0 place-items-center rounded-full border border-outline-variant text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface" aria-label="Volver a mis equipos"><span className="material-symbols-outlined">arrow_back</span></Link><div><p className="text-xs font-semibold uppercase text-primary">Espacio de trabajo</p><p className="font-bold text-on-surface">{requestedTeam.name}</p></div></div>
           <span className="rounded-full bg-tertiary-container px-3 py-1 text-xs font-semibold text-on-tertiary-container">Equipo activo</span>
         </div>
       ) : <>
@@ -419,6 +451,7 @@ export default async function EquipoTutorialPage({
           <form action={joinTeam} className="mt-4 flex flex-col gap-3 sm:flex-row">
             <input
               name="join_code"
+              aria-label="Código del equipo (6 caracteres)"
               className="w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm uppercase tracking-widest text-on-surface sm:max-w-64"
               placeholder="ABC123"
               maxLength={6}
@@ -437,6 +470,10 @@ export default async function EquipoTutorialPage({
           <form action={createTeam} className="mt-4 flex flex-col gap-3 sm:flex-row">
             <input
               name="name"
+              aria-label="Nombre del equipo"
+              required
+              minLength={3}
+              maxLength={80}
               className="w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface sm:max-w-md"
               placeholder="Equipo TSU Desarrollo de Software"
             />
@@ -468,13 +505,13 @@ export default async function EquipoTutorialPage({
             <article key={team.id} className="rounded border border-outline-variant bg-surface p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h3 className="text-base font-semibold text-on-surface">{team.name}</h3>
+                  <h3 className="text-base font-semibold text-on-surface">{teamLabel(team)}</h3>
                   <p className="mt-1 text-xs text-on-surface-variant">
                     Tutor: {team.tutor?.full_name ?? team.tutor?.email ?? team.tutor_id}
                   </p>
                 </div>
                 <div className="rounded border border-primary bg-primary-container px-3 py-2 text-center">
-                  <p className="text-[10px] font-semibold uppercase text-on-primary-container">Código</p>
+                  <p className="text-xs font-semibold uppercase text-on-primary-container">Código</p>
                   <p className="font-mono text-lg font-black tracking-widest text-on-primary-container">{team.join_code}</p>
                 </div>
               </div>
@@ -482,13 +519,13 @@ export default async function EquipoTutorialPage({
                 <div className="flex items-center gap-4">
                   <HealthGauge score={health.score} level={health.level} className="w-32 shrink-0" />
                   <div className="min-w-0 flex-1">
-                    <p className="text-[10px] font-semibold uppercase tracking-wide text-on-surface-variant">Salud del grupo</p>
+                    <p className="text-xs font-semibold uppercase tracking-wide text-on-surface-variant">Salud del grupo</p>
                     <p className={`text-base font-bold ${healthText}`}>{healthCopy[health.level]}</p>
-                    <p className="mt-1 text-xs text-on-surface-variant">Últimos 30 días · 0-3 estable · 4-7 observación · 8+ atención</p>
+                    <p className="mt-1 text-xs text-on-surface-variant">Puntos de los últimos 30 días · 0-3 estable · 4-7 observación · 8 o más, atención</p>
                   </div>
                 </div>
                 <StackedBar className="mt-3" segments={healthComposition(health)} emptyLabel="Sin señales en 30 días: ninguna incidencia, justificante ni inasistencia." />
-                <p className="mt-2 text-[11px] text-on-surface-variant">Indicador orientativo para priorizar seguimiento; revisa el contexto individual antes de intervenir.</p>
+                <p className="mt-2 text-xs text-on-surface-variant">Indicador orientativo para priorizar seguimiento; revisa el contexto individual antes de intervenir.</p>
               </div> : null}
               <div className="mt-4 space-y-2">
                 {(team.tutor_team_members ?? []).filter((member) => member.status === "active").length === 0 ? (
@@ -507,7 +544,7 @@ export default async function EquipoTutorialPage({
                   </div>
                 ))}
               </div>
-              <Link href={`/equipo?team=${team.id}`} className="mt-4 flex w-full items-center justify-center gap-2 rounded border border-primary px-4 py-2.5 text-sm font-bold text-primary transition hover:bg-primary-container hover:text-on-primary-container">
+              <Link href={`/equipo?team=${team.id}`} aria-label={`Abrir espacio de trabajo de ${teamLabel(team)}`} className="mt-4 flex w-full items-center justify-center gap-2 rounded border border-primary px-4 py-2.5 text-sm font-bold text-primary transition hover:bg-primary-container hover:text-on-primary-container">
                 <span className="material-symbols-outlined text-[18px]">groups</span>
                 Abrir espacio de trabajo
               </Link>
@@ -521,23 +558,23 @@ export default async function EquipoTutorialPage({
       {activeTeam ? (
         <section id="panel-equipo" className="scroll-mt-20 rounded-lg border border-primary/40 bg-surface-container p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div><p className="text-xs font-semibold uppercase text-primary">Panel del equipo · Canal</p><h2 className="mt-1 text-xl font-bold text-on-surface">General · {activeTeam.name}</h2><p className="mt-1 text-xs text-on-surface-variant">Publica comentarios, asignaciones y recordatorios para este grupo.</p></div>
+            <div><p className="text-xs font-semibold uppercase text-primary">Panel del equipo · Canal</p><h2 className="mt-1 text-xl font-bold text-on-surface">General · {teamLabel(activeTeam)}</h2><p className="mt-1 text-xs text-on-surface-variant">Publica comentarios, asignaciones y recordatorios para este grupo.</p></div>
             <span className="rounded-full bg-primary-container px-3 py-1 text-xs text-on-primary-container">{channelItems.length} publicaciones</span>
           </div>
           <nav className="mt-5 flex flex-wrap gap-2 border-b border-outline-variant pb-3">
-            {[['Inicio','#panel-equipo'],['General','#general'],['Asignaciones','#asignaciones'],['Integrantes','#integrantes']].map(([label, href]) => <a key={label} href={href} className="rounded-full bg-surface px-3 py-1.5 text-xs font-semibold text-on-surface-variant hover:bg-primary-container hover:text-on-primary-container">{label}</a>)}
+            {[['Inicio','#panel-equipo'],['General','#general'],['Asignaciones','#asignaciones'],['Integrantes','#integrantes']].map(([label, href]) => <a key={label} href={href} className="inline-flex min-h-11 items-center rounded-full bg-surface px-4 text-xs font-semibold text-on-surface-variant hover:bg-primary-container hover:text-on-primary-container">{label}</a>)}
           </nav>
           <div className="mt-5 grid gap-3 sm:grid-cols-3">
-            <div className="rounded border border-outline-variant bg-surface p-3"><p className="text-[10px] uppercase text-on-surface-variant">Integrantes activos</p><p className="mt-1 text-2xl font-black text-on-surface">{(activeTeam.tutor_team_members ?? []).filter((member) => member.status === 'active').length}</p></div>
-            <div className="rounded border border-outline-variant bg-surface p-3"><p className="text-[10px] uppercase text-on-surface-variant">Asignaciones</p><p className="mt-1 text-2xl font-black text-primary">{assignmentsItems.length}</p></div>
-            <div className="rounded border border-outline-variant bg-surface p-3"><p className="text-[10px] uppercase text-on-surface-variant">Próximas entregas</p><p className="mt-1 text-2xl font-black text-on-surface">{assignmentsItems.filter((item) => item.due_at && new Date(item.due_at) >= new Date()).length}</p></div>
+            <div className="rounded border border-outline-variant bg-surface p-3"><p className="text-xs uppercase text-on-surface-variant">Integrantes activos</p><p className="mt-1 text-2xl font-black text-on-surface">{(activeTeam.tutor_team_members ?? []).filter((member) => member.status === 'active').length}</p></div>
+            <div className="rounded border border-outline-variant bg-surface p-3"><p className="text-xs uppercase text-on-surface-variant">Asignaciones</p><p className="mt-1 text-2xl font-black text-primary">{assignmentsItems.length}</p></div>
+            <div className="rounded border border-outline-variant bg-surface p-3"><p className="text-xs uppercase text-on-surface-variant">Próximas entregas</p><p className="mt-1 text-2xl font-black text-on-surface">{assignmentsItems.filter((item) => item.due_at && new Date(item.due_at) >= new Date()).length}</p></div>
           </div>
           {canManageTeam ? (
             <div className="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-[1.4fr_1fr]">
               <div className="min-w-0 rounded border border-outline-variant bg-surface p-4">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <div><p className="text-[10px] font-semibold uppercase tracking-wide text-primary">Señales del grupo</p><h3 className="text-sm font-bold text-on-surface">Últimos 30 días por tramo</h3></div>
-                  <ul className="flex flex-wrap gap-3 text-[11px] text-on-surface-variant">
+                  <div><p className="text-xs font-semibold uppercase tracking-wide text-primary">Señales del grupo</p><h3 className="text-sm font-bold text-on-surface">Últimos 30 días por tramo</h3></div>
+                  <ul className="flex flex-wrap gap-3 text-xs text-on-surface-variant">
                     {[['Incidencias', 'var(--error)'], ['Justificantes', 'var(--primary)'], ['Inasistencias', 'var(--chart-sky)']].map(([label, color]) => <li key={label} className="flex items-center gap-1.5"><span className="inline-block size-2 rounded-full" style={{ backgroundColor: color }} aria-hidden />{label}</li>)}
                   </ul>
                 </div>
@@ -554,7 +591,7 @@ export default async function EquipoTutorialPage({
                 </div>
               </div>
               <div className="min-w-0 rounded border border-outline-variant bg-surface p-4">
-                <p className="text-[10px] font-semibold uppercase tracking-wide text-primary">Seguimiento individual</p>
+                <p className="text-xs font-semibold uppercase tracking-wide text-primary">Seguimiento individual</p>
                 <h3 className="text-sm font-bold text-on-surface">Integrantes con más señales</h3>
                 {activeHealth.byStudent.length === 0 ? (
                   <p className="mt-3 rounded border border-dashed border-outline-variant p-3 text-xs text-on-surface-variant">Ningún integrante acumula señales en el periodo.</p>
@@ -568,24 +605,27 @@ export default async function EquipoTutorialPage({
                     ))}
                   </ol>
                 )}
-                <p className="mt-3 text-[11px] text-on-surface-variant">Misma ponderación que el score: incidencia ×2, justificante ×1, inasistencia ×2.</p>
+                <p className="mt-3 text-xs text-on-surface-variant">Mismos puntos que la salud del grupo: cada incidencia o inasistencia suma 2 y cada justificante, 1.</p>
               </div>
             </div>
           ) : null}
           <form id="general" action={publishChannelItem} className="mt-5 scroll-mt-20 rounded border border-outline-variant bg-surface p-4">
             <input type="hidden" name="team_id" value={activeTeam.id} />
-            <select name="kind" className="rounded border border-outline-variant bg-surface-container px-3 py-2 text-sm text-on-surface">
-              <option value="comment">Comentario</option>
-              {canManageTeam ? <><option value="assignment">Asignación</option><option value="reminder">Recordatorio</option></> : null}
-            </select>
-            {canManageTeam ? <div className="mt-3 grid gap-3 sm:grid-cols-2"><input name="title" placeholder="Título (para asignación o recordatorio)" className="rounded border border-outline-variant bg-surface-container px-3 py-2 text-sm text-on-surface" /><input name="due_at" type="datetime-local" className="date-input-dark rounded border border-outline-variant bg-surface-container px-3 py-2 text-sm text-on-surface" /></div> : null}
-            <textarea name="body" required minLength={2} rows={3} placeholder="Escribe en el canal General..." className="mt-3 w-full rounded border border-outline-variant bg-surface-container px-3 py-2 text-sm text-on-surface" />
+            <label className="block text-xs font-medium text-on-surface-variant">
+              Tipo de publicación
+              <select name="kind" className="mt-1 block rounded border border-outline-variant bg-surface-container px-3 py-2 text-sm text-on-surface">
+                <option value="comment">Comentario</option>
+                {canManageTeam ? <><option value="assignment">Asignación</option><option value="reminder">Recordatorio</option></> : null}
+              </select>
+            </label>
+            {canManageTeam ? <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2"><label className="block min-w-0 text-xs font-medium text-on-surface-variant">Título (asignación o recordatorio)<input name="title" className="mt-1 w-full min-w-0 rounded border border-outline-variant bg-surface-container px-3 py-2 text-sm text-on-surface" /></label><label className="block min-w-0 text-xs font-medium text-on-surface-variant">Fecha límite (opcional)<input name="due_at" type="datetime-local" className="date-input-dark mt-1 w-full min-w-0 rounded border border-outline-variant bg-surface-container px-3 py-2 text-sm text-on-surface" /></label></div> : null}
+            <textarea name="body" required minLength={2} rows={3} aria-label="Mensaje para el canal General" placeholder="Escribe en el canal General..." className="mt-3 w-full rounded border border-outline-variant bg-surface-container px-3 py-2 text-sm text-on-surface" />
             <SubmitButton className="mt-3 rounded bg-primary px-4 py-2 text-sm font-bold text-on-primary" pendingLabel="Publicando...">Publicar y notificar</SubmitButton>
           </form>
           <div className="mt-5 space-y-3">
             {generalItems.length === 0 ? <p className="rounded border border-outline-variant bg-surface p-4 text-sm text-on-surface-variant">Todavía no hay publicaciones en General.</p> : null}
             {generalItems.map((item) => <article key={item.id} className="rounded border border-outline-variant bg-surface p-4">
-              <div className="flex flex-wrap items-center gap-2"><span className="rounded-full bg-primary-container/40 px-2 py-1 text-[10px] font-bold uppercase text-primary">{item.kind === "assignment" ? "Asignación" : item.kind === "reminder" ? "Recordatorio" : "Comentario"}</span><span className="text-xs text-on-surface-variant">{item.author?.full_name ?? item.author?.email ?? "Integrante"} · {new Date(item.created_at).toLocaleString("es-MX")}</span></div>
+              <div className="flex flex-wrap items-center gap-2"><span className="rounded-full bg-primary-container/40 px-2 py-1 text-xs font-bold uppercase text-primary">{item.kind === "assignment" ? "Asignación" : item.kind === "reminder" ? "Recordatorio" : "Comentario"}</span><span className="text-xs text-on-surface-variant">{item.author?.full_name ?? item.author?.email ?? "Integrante"} · {new Date(item.created_at).toLocaleString("es-MX")}</span></div>
               {item.title ? <h3 className="mt-3 font-bold text-on-surface">{item.title}</h3> : null}<p className="mt-2 whitespace-pre-wrap text-sm text-on-surface">{item.body}</p>
               {item.due_at ? <p className="mt-3 text-xs font-semibold text-primary">Fecha límite: {new Date(item.due_at).toLocaleString("es-MX")}</p> : null}
             </article>)}
@@ -596,7 +636,7 @@ export default async function EquipoTutorialPage({
               const completedByMe = itemProgress.some((progress) => progress.item_id === item.id && progress.student_id === profile.id);
               const completedCount = itemProgress.filter((progress) => progress.item_id === item.id).length;
               const overdue = item.due_at && new Date(item.due_at) < new Date();
-              return <article key={item.id} className="rounded border border-outline-variant bg-surface p-4"><div className="flex items-start justify-between gap-2"><h4 className="font-bold text-on-surface">{item.title}</h4>{overdue ? <span className="rounded bg-error-container px-2 py-1 text-[10px] font-bold text-on-error-container">Vencida</span> : null}</div><p className="mt-2 text-sm text-on-surface-variant">{item.body}</p>{item.due_at ? <p className="mt-3 text-xs font-semibold text-primary">Entrega: {new Date(item.due_at).toLocaleString('es-MX')}</p> : null}{canManageTeam ? <div className="mt-3 flex items-center gap-3"><ProgressRing value={completedCount} total={activeMembersCount} size={48} color={completedCount >= activeMembersCount && activeMembersCount > 0 ? 'var(--tertiary)' : 'var(--primary)'} label={`${completedCount} de ${activeMembersCount} integrantes completaron`} /><p className="text-xs text-on-surface-variant">Completada por <span className="font-semibold text-on-surface">{completedCount}</span> de {activeMembersCount} integrante(s).</p></div> : <form action={updateAssignmentProgress} className="mt-3"><input type="hidden" name="item_id" value={item.id}/><input type="hidden" name="team_id" value={activeTeam.id}/><input type="hidden" name="completed" value={String(!completedByMe)}/><SubmitButton className={`rounded px-3 py-2 text-xs font-bold ${completedByMe ? 'border border-tertiary text-tertiary' : 'bg-primary-container text-on-primary-container'}`} pendingLabel="Guardando...">{completedByMe ? 'Marcar como pendiente' : 'Marcar como completada'}</SubmitButton></form>}</article>;
+              return <article key={item.id} className="rounded border border-outline-variant bg-surface p-4"><div className="flex items-start justify-between gap-2"><h4 className="font-bold text-on-surface">{item.title}</h4>{overdue ? <span className="rounded bg-error-container px-2 py-1 text-xs font-bold text-on-error-container">Vencida</span> : null}</div><p className="mt-2 text-sm text-on-surface-variant">{item.body}</p>{item.due_at ? <p className="mt-3 text-xs font-semibold text-primary">Entrega: {new Date(item.due_at).toLocaleString('es-MX')}</p> : null}{canManageTeam ? <div className="mt-3 flex items-center gap-3"><ProgressRing value={completedCount} total={activeMembersCount} size={48} color={completedCount >= activeMembersCount && activeMembersCount > 0 ? 'var(--tertiary)' : 'var(--primary)'} label={`${completedCount} de ${activeMembersCount} integrantes completaron`} /><p className="text-xs text-on-surface-variant">Completada por <span className="font-semibold text-on-surface">{completedCount}</span> de {activeMembersCount} integrante(s).</p></div> : <form action={updateAssignmentProgress} className="mt-3"><input type="hidden" name="item_id" value={item.id}/><input type="hidden" name="team_id" value={activeTeam.id}/><input type="hidden" name="completed" value={String(!completedByMe)}/><SubmitButton className={`rounded px-3 py-2 text-xs font-bold ${completedByMe ? 'border border-tertiary text-tertiary' : 'bg-primary-container text-on-primary-container'}`} pendingLabel="Guardando...">{completedByMe ? 'Marcar como pendiente' : 'Marcar como completada'}</SubmitButton></form>}</article>;
             })}</div>
           </div>
           <div id="integrantes" className="mt-8 scroll-mt-20 border-t border-outline-variant pt-5"><p className="text-xs font-semibold uppercase text-primary">Directorio</p><h3 className="mt-1 text-lg font-bold text-on-surface">Integrantes</h3><div className="mt-4 grid gap-2 sm:grid-cols-2"><div className="rounded border border-outline-variant bg-surface p-3"><p className="text-sm font-bold text-on-surface">{activeTeam.tutor?.full_name ?? activeTeam.tutor?.email}</p><p className="text-xs text-on-surface-variant">Tutor · Responsable del equipo</p></div>{(activeTeam.tutor_team_members ?? []).map((member) => <div key={member.id} className={`rounded border p-3 ${member.status === 'active' ? 'border-outline-variant bg-surface' : 'border-outline-variant bg-surface-container-high opacity-60'}`}><p className="text-sm font-bold text-on-surface">{member.student?.profile?.full_name ?? member.student?.profile?.email}</p><p className="text-xs text-on-surface-variant">Alumno · {member.student?.student_code ?? 'Sin matrícula'} · {member.status === 'active' ? 'Activo' : 'Retirado'}</p></div>)}</div></div>
@@ -609,14 +649,16 @@ export default async function EquipoTutorialPage({
             <input type="hidden" name="team_id" value={activeTeam.id} />
             <h2 className="text-sm font-semibold uppercase text-on-surface-variant">Aviso al grupo</h2>
             <p className="mt-2 text-xs text-on-surface-variant">Se entrega dentro de SyncUT y se agrega a la cola de correo de cada alumno, respetando sus preferencias.</p>
-            <input name="title" required minLength={3} maxLength={120} placeholder="Asunto del aviso" className="mt-4 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" />
-            <textarea name="body" required minLength={5} rows={4} placeholder="Mensaje para todo el equipo" className="mt-3 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" />
+            <input name="title" required minLength={3} maxLength={120} aria-label="Asunto del aviso" placeholder="Asunto del aviso" className="mt-4 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" />
+            <textarea name="body" required minLength={5} rows={4} aria-label="Mensaje para todo el equipo" placeholder="Mensaje para todo el equipo" className="mt-3 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" />
             <SubmitButton className="mt-3 rounded bg-primary px-4 py-2 text-sm font-bold text-on-primary" pendingLabel="Enviando...">Enviar al grupo</SubmitButton>
           </form>
 
           <form action={scheduleStudentAppointment} className="rounded-lg border border-outline-variant bg-surface-container p-5">
             <h2 className="text-sm font-semibold uppercase text-on-surface-variant">Agendar cita con alumno</h2>
-            <select name="student_id" required className="mt-4 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface">
+            <label className="mt-4 block text-xs font-medium text-on-surface-variant">
+              Alumno
+            <select name="student_id" required className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface">
               <option value="">Selecciona alumno</option>
               {(activeTeam.tutor_team_members ?? []).filter((member) => member.status === 'active').map((member) => (
                 <option key={member.id} value={member.student_id}>{member.student?.profile?.full_name ?? member.student?.profile?.email ?? member.student_id}</option>
@@ -625,13 +667,14 @@ export default async function EquipoTutorialPage({
                 <option key={member.id} value="" disabled>{member.student?.profile?.full_name ?? member.student?.profile?.email ?? member.student_id} · retirado</option>
               ))}
             </select>
-            {(activeTeam.tutor_team_members ?? []).some((member) => member.status !== 'active') ? <p className="mt-2 text-[11px] text-on-surface-variant">Los alumnos retirados se muestran como referencia, pero no se puede agendar una cita hasta que vuelvan a unirse a este equipo.</p> : null}
-            <div className="mt-3 grid grid-cols-3 gap-2">
-              <input name="scheduled_date" type="date" min={new Date().toISOString().slice(0,10)} required className="rounded border border-outline-variant bg-surface px-2 py-2 text-xs text-on-surface" />
-              <input name="starts_at" type="time" required className="rounded border border-outline-variant bg-surface px-2 py-2 text-xs text-on-surface" />
-              <input name="ends_at" type="time" required className="rounded border border-outline-variant bg-surface px-2 py-2 text-xs text-on-surface" />
+            </label>
+            {(activeTeam.tutor_team_members ?? []).some((member) => member.status !== 'active') ? <p className="mt-2 text-xs text-on-surface-variant">Los alumnos retirados se muestran como referencia, pero no se puede agendar una cita hasta que vuelvan a unirse a este equipo.</p> : null}
+            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <label className="block text-xs font-medium text-on-surface-variant">Fecha<input name="scheduled_date" type="date" min={new Date().toISOString().slice(0,10)} required className="mt-1 w-full rounded border border-outline-variant bg-surface px-2 py-2 text-sm text-on-surface" /></label>
+              <label className="block text-xs font-medium text-on-surface-variant">Inicio<input name="starts_at" type="time" required className="mt-1 w-full rounded border border-outline-variant bg-surface px-2 py-2 text-sm text-on-surface" /></label>
+              <label className="block text-xs font-medium text-on-surface-variant">Fin<input name="ends_at" type="time" required className="mt-1 w-full rounded border border-outline-variant bg-surface px-2 py-2 text-sm text-on-surface" /></label>
             </div>
-            <textarea name="reason" required minLength={5} rows={3} placeholder="Motivo y objetivo de la cita" className="mt-3 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" />
+            <textarea name="reason" required minLength={5} rows={3} aria-label="Motivo y objetivo de la cita" placeholder="Motivo y objetivo de la cita" className="mt-3 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" />
             <SubmitButton className="mt-3 rounded bg-primary px-4 py-2 text-sm font-bold text-on-primary" pendingLabel="Agendando...">Agendar y notificar</SubmitButton>
           </form>
         </section>
@@ -639,8 +682,8 @@ export default async function EquipoTutorialPage({
 
       {canSendTeacherMessages && activeTeam ? (
         <section className="grid gap-6 lg:grid-cols-2">
-          <form action={linkTeacher} className="rounded-lg border border-outline-variant bg-surface-container p-5"><input type="hidden" name="team_id" value={activeTeam.id}/><h2 className="text-sm font-semibold uppercase text-on-surface-variant">Docentes del grupo</h2><p className="mt-2 text-xs text-on-surface-variant">Relaciona únicamente a docentes que atienden este grupo.</p><select name="teacher_id" required className="mt-4 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface"><option value="">Selecciona docente</option>{teacherDirectory.filter((teacher)=>!linkedTeachers.some((linked)=>linked.teacher_id===teacher.id)).map((teacher)=><option key={teacher.id} value={teacher.id}>{teacher.full_name} · {teacher.department}</option>)}</select><SubmitButton className="mt-3 rounded bg-primary-container px-4 py-2 text-sm font-bold text-on-primary-container" pendingLabel="Vinculando...">Vincular al grupo</SubmitButton><div className="mt-4 flex flex-wrap gap-2">{linkedTeachers.map((linked)=><span key={linked.teacher_id} className="rounded-full bg-surface px-3 py-1 text-xs text-on-surface">{linked.teacher?.full_name??linked.teacher?.email}</span>)}</div></form>
-          <form action={deliverJustification} className="rounded-lg border border-outline-variant bg-surface-container p-5"><input type="hidden" name="team_id" value={activeTeam.id}/><h2 className="text-sm font-semibold uppercase text-on-surface-variant">Enviar justificante aprobado</h2><p className="mt-2 text-xs text-on-surface-variant">El docente deberá confirmar recepción para cerrar la entrega.</p><select name="justification_id" required className="mt-4 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface"><option value="">Selecciona justificante</option>{approvedJustifications.map((item)=><option key={item.id} value={item.id}>{item.folio} · {item.student?.full_name??item.student?.email} · {item.title}</option>)}</select><select name="teacher_id" required className="mt-3 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface"><option value="">Selecciona docente vinculado</option>{linkedTeachers.map((linked)=><option key={linked.teacher_id} value={linked.teacher_id}>{linked.teacher?.full_name??linked.teacher?.email}</option>)}</select><SubmitButton className="mt-3 rounded bg-primary-container px-4 py-2 text-sm font-bold text-on-primary-container" pendingLabel="Enviando...">Enviar para recepción</SubmitButton></form>
+          <form action={linkTeacher} className="rounded-lg border border-outline-variant bg-surface-container p-5"><input type="hidden" name="team_id" value={activeTeam.id}/><h2 className="text-sm font-semibold uppercase text-on-surface-variant">Docentes del grupo</h2><p className="mt-2 text-xs text-on-surface-variant">Relaciona únicamente a docentes que atienden este grupo.</p><label className="mt-4 block text-xs font-medium text-on-surface-variant">Docente a vincular<select name="teacher_id" required className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface"><option value="">Selecciona docente</option>{teacherDirectory.filter((teacher)=>!linkedTeachers.some((linked)=>linked.teacher_id===teacher.id)).map((teacher)=><option key={teacher.id} value={teacher.id}>{teacher.full_name} · {teacher.department}</option>)}</select></label><SubmitButton className="mt-3 rounded bg-primary-container px-4 py-2 text-sm font-bold text-on-primary-container" pendingLabel="Vinculando...">Vincular al grupo</SubmitButton><div className="mt-4 flex flex-wrap gap-2">{linkedTeachers.map((linked)=><span key={linked.teacher_id} className="rounded-full bg-surface px-3 py-1 text-xs text-on-surface">{linked.teacher?.full_name??linked.teacher?.email}</span>)}</div></form>
+          <form id="enviar-justificante" action={deliverJustification} className="scroll-mt-20 rounded-lg border border-outline-variant bg-surface-container p-5"><input type="hidden" name="team_id" value={activeTeam.id}/><h2 className="text-sm font-semibold uppercase text-on-surface-variant">Enviar justificante aprobado</h2><p className="mt-2 text-xs text-on-surface-variant">El docente deberá confirmar recepción para cerrar la entrega.</p><DeliveryPicker options={deliveryOptions}/><label className="mt-3 block text-xs font-medium text-on-surface-variant">Docente que lo recibe<select name="teacher_id" required className="mt-1 w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface"><option value="">Selecciona docente vinculado</option>{linkedTeachers.map((linked)=><option key={linked.teacher_id} value={linked.teacher_id}>{linked.teacher?.full_name??linked.teacher?.email}</option>)}</select></label><SubmitButton className="mt-3 rounded bg-primary-container px-4 py-2 text-sm font-bold text-on-primary-container" pendingLabel="Enviando...">Enviar para recepción</SubmitButton></form>
         </section>
       ) : null}
 

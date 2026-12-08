@@ -47,8 +47,8 @@ export const ROLE_LABELS: Record<UserRole, string> = {
 export const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
   student: "Solicita citas, registra justificaciones y da seguimiento a sus reportes.",
   teacher: "Recibe justificantes aprobados, citatorios y notificaciones; confirma su recepción.",
-  tutor: "Gestiona tutorias, resuelve justificaciones, asigna incidencias y supervisa el flujo institucional.",
-  admin: "Gobierna roles, datos, seguridad, auditoria y salud completa de la plataforma.",
+  tutor: "Gestiona tutorías, resuelve justificaciones, asigna incidencias y supervisa el flujo institucional.",
+  admin: "Gobierna roles, datos, seguridad, auditoría y salud completa de la plataforma.",
 };
 
 /**
@@ -150,4 +150,14 @@ export function canAccessModule(role: UserRole, module: RoleModule): boolean {
 export function getModulesForRole(role: UserRole): RoleModule[] {
   if (role === "teacher") return [ROLE_MODULES[0], { href: "/docente", label: "Bandeja docente", icon: "inbox", squad: "Recepción", permissions: ["dashboard:view"] }, ROLE_MODULES.find((item) => item.href === "/notificaciones")!];
   return ROLE_MODULES.filter((module) => canAccessModule(role, module));
+}
+
+export function matchesModulePath(pathname: string, href: string): boolean {
+  return pathname === href || pathname.startsWith(`${href}/`);
+}
+
+/** Misma regla que aplica proxy.ts: si devuelve false, el proxy manda al inicio. */
+export function canRoleOpenPath(role: UserRole, path: string): boolean {
+  const pathname = path.split(/[?#]/, 1)[0];
+  return getModulesForRole(role).some((module) => matchesModulePath(pathname, module.href));
 }

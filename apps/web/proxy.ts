@@ -1,8 +1,8 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-import { getModulesForRole, toUserRole } from "@/lib/auth/roles";
-import { getSupabasePublicConfig } from "@/lib/supabase/config";
+import { getModulesForRole, matchesModulePath, toUserRole } from "@/lib/auth/roles";
+import { getSupabasePublicConfig, SUPABASE_AUTH_COOKIE } from "@/lib/supabase/config";
 
 const protectedPrefixes = [
   "/dashboard",
@@ -17,10 +17,6 @@ const protectedPrefixes = [
   "/docente",
 ];
 
-function matchesModule(pathname: string, href: string) {
-  return pathname === href || pathname.startsWith(`${href}/`);
-}
-
 const authRoutes = ["/login", "/signup"];
 
 export async function proxy(request: NextRequest) {
@@ -28,6 +24,7 @@ export async function proxy(request: NextRequest) {
   const { url, anonKey } = getSupabasePublicConfig();
 
   const supabase = createServerClient(url, anonKey, {
+    cookieOptions: { name: SUPABASE_AUTH_COOKIE },
     cookies: {
       getAll() {
         return request.cookies.getAll();
@@ -75,13 +72,13 @@ export async function proxy(request: NextRequest) {
     const allowedModules = getModulesForRole(role);
     const home = allowedModules[0]?.href ?? "/dashboard";
     const isAllowed = allowedModules.some((item) =>
-      matchesModule(request.nextUrl.pathname, item.href),
+      matchesModulePath(request.nextUrl.pathname, item.href),
     );
 
     const shouldLandOnHome =
       isAuthRoute || request.nextUrl.pathname === "/" || (isProtected && !isAllowed);
 
-    if (shouldLandOnHome && !matchesModule(request.nextUrl.pathname, home)) {
+    if (shouldLandOnHome && !matchesModulePath(request.nextUrl.pathname, home)) {
       const homeUrl = request.nextUrl.clone();
       homeUrl.pathname = home;
       homeUrl.search = "";
@@ -101,6 +98,9 @@ export async function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    // `sb/` es el tunel hacia Supabase (rewrites de next.config.ts): no pasa
+    // por aqui para no consultar la sesion en cada peticion a la API ni
+    // copiar en memoria los adjuntos que se suben.
+    "/((?!_next/static|_next/image|sb/|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
   ],
 };

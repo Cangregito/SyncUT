@@ -4,15 +4,11 @@ import type { Database } from "@plataforma/types";
 import { cookies } from "next/headers";
 import { type NextRequest } from "next/server";
 
+import { getSupabasePublicConfig, SUPABASE_AUTH_COOKIE } from "./config";
+
 function getSupabaseEnv() {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-
-  if (!supabaseUrl || !supabaseAnonKey) {
-    throw new Error("Faltan NEXT_PUBLIC_SUPABASE_URL o NEXT_PUBLIC_SUPABASE_ANON_KEY");
-  }
-
-  return { supabaseUrl, supabaseAnonKey };
+  const { url, anonKey } = getSupabasePublicConfig();
+  return { supabaseUrl: url, supabaseAnonKey: anonKey };
 }
 
 export async function createSupabaseServerClient() {
@@ -20,6 +16,7 @@ export async function createSupabaseServerClient() {
   const { supabaseUrl, supabaseAnonKey } = getSupabaseEnv();
 
   return createServerClient<Database>(supabaseUrl, supabaseAnonKey, {
+    cookieOptions: { name: SUPABASE_AUTH_COOKIE },
     cookies: {
       getAll() {
         return cookieStore.getAll();
@@ -74,10 +71,10 @@ export async function createSupabaseRequestClient(request: NextRequest) {
 }
 
 export function createSupabaseServiceRoleClient() {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const { supabaseUrl } = getSupabaseEnv();
   const serviceRoleKey = process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-  if (!supabaseUrl || !serviceRoleKey) {
+  if (!serviceRoleKey) {
     throw new Error("Faltan NEXT_PUBLIC_SUPABASE_URL o SUPABASE_SECRET_KEY/SUPABASE_SERVICE_ROLE_KEY");
   }
 

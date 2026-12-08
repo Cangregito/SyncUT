@@ -5,6 +5,7 @@ import { SubmitButton } from "@/components/forms/submit-button";
 import { redirect } from "next/navigation";
 import type { Database, Tables } from "@plataforma/types";
 
+import { canRoleOpenPath, type UserRole } from "@/lib/auth/roles";
 import { requireProfile } from "@/lib/auth/session";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
@@ -98,11 +99,27 @@ const PAGE_SIZE = 20;
  * usuario tenia que buscar a mano el expediente cuyo identificador ya estaba
  * cargado. Aqui se convierte en el destino del aviso.
  */
-function notificationTarget(row: { event_type: string; metadata: unknown }): string | null {
+// C2 (auditoria 2026-12-06): el docente recibia /justificaciones?q=<id>, ruta
+// que el proxy no le permite, y "Abrir tramite" lo regresaba al inicio. Sus
+// justificantes viven en /docente, y un destino que el rol no puede abrir ya no
+// se ofrece como enlace.
+function notificationTarget(
+  row: { event_type: string; metadata: unknown },
+  role: UserRole,
+): string | null {
+  const target = rawNotificationTarget(row, role);
+  return target && canRoleOpenPath(role, target) ? target : null;
+}
+
+function rawNotificationTarget(
+  row: { event_type: string; metadata: unknown },
+  role: UserRole,
+): string | null {
   const metadata = (row.metadata ?? {}) as Record<string, unknown>;
   const asId = (value: unknown) => (typeof value === "string" && value ? value : null);
 
   const justificationId = asId(metadata.justification_id);
+  if (role === "teacher" && (justificationId || asId(metadata.delivery_id))) return "/docente";
   if (justificationId) return `/justificaciones?q=${encodeURIComponent(justificationId)}`;
 
   const appointmentId = asId(metadata.appointment_id);
@@ -180,7 +197,46 @@ export default async function NotificacionesPage({
     const query = search.toString();
     return query ? `/notificaciones?${query}` : "/notificaciones";
   }
-  const unread = items.filter((item) => !item.is_read).length;
+  // Bajos (auditoria UX 2026-12-06): con 258 avisos sin agrupar y una tarjeta
+  // "Sin leer en esta pagina", la bandeja no decia cuantos faltaban ni de que.
+  // El resumen cuenta todos los avisos del usuario por tipo (solo dos columnas).
+  let summaryQuery = supabase.from("notifications").select("event_type, is_read").eq("user_id", profile.id);
+  if (profile.role === "teacher") summaryQuery = summaryQuery.in("event_type", teacherEventTypes);
+  const { data: summaryData } = await summaryQuery;
+  const summaryRows = (summaryData ?? []) as Array<{ event_type: string; is_read: boolean }>;
+  const unreadTotal = summaryRows.filter((row) => !row.is_read).length;
+  const typeCounts = [...summaryRows.reduce((map, row) => {
+    const entry = map.get(row.event_type) ?? { total: 0, unread: 0 };
+    entry.total += 1;
+    if (!row.is_read) entry.unread += 1;
+    return map.set(row.event_type, entry);
+  }, new Map<string, { total: number; unread: number }>())].sort((a, b) => b[1].total - a[1].total);
+  const typeLabel = (slug: string) => eventLabels.get(slug) ?? fallbackEventLabels[slug] ?? "Notificación institucional";
+  function typeHref(slug?: string) {
+    const search = new URLSearchParams();
+    if (params.estado) search.set("estado", params.estado);
+    if (slug) search.set("evento", slug);
+    const query = search.toString();
+    return query ? `/notificaciones?${query}#bandeja` : "/notificaciones#bandeja";
+  }
+
+  // Los avisos de la pagina se agrupan por dia.
+  const dayFormatter = new Intl.DateTimeFormat("es-MX", { weekday: "long", day: "numeric", month: "long", timeZone: "America/Ciudad_Juarez" });
+  const dayKey = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Ciudad_Juarez" });
+  const now = new Date();
+  const todayKey = dayKey.format(now);
+  const yesterdayKey = dayKey.format(new Date(now.getTime() - 86_400_000));
+  const itemsByDay = items.reduce<Array<{ key: string; label: string; items: NotificationRow[] }>>((groups, item) => {
+    const key = dayKey.format(new Date(item.created_at));
+    const last = groups[groups.length - 1];
+    if (last?.key === key) {
+      last.items.push(item);
+    } else {
+      const label = key === todayKey ? "Hoy" : key === yesterdayKey ? "Ayer" : dayFormatter.format(new Date(item.created_at));
+      groups.push({ key, label: label.charAt(0).toUpperCase() + label.slice(1), items: [item] });
+    }
+    return groups;
+  }, []);
   const [{ data: allEventTypesData }, { data: preferencesData }] = await Promise.all([
     supabase
       .from("notification_event_types")
@@ -223,8 +279,11 @@ export default async function NotificacionesPage({
           <p className="mt-2 text-3xl font-bold text-on-surface">{totalItems}</p>
         </div>
         <div className="rounded-lg border border-outline-variant bg-surface-container p-5">
-          <p className="text-xs uppercase text-on-surface-variant">Sin leer en esta página</p>
-          <p className="mt-2 text-3xl font-bold text-primary">{unread}</p>
+          <p className="text-xs uppercase text-on-surface-variant">Sin leer en total</p>
+          <p className="mt-2 text-3xl font-bold text-primary">{unreadTotal}</p>
+          {unreadTotal > 0 && params.estado !== "no-leidas" ? (
+            <a href="/notificaciones?estado=no-leidas#bandeja" className="mt-1 inline-flex min-h-11 items-center text-xs font-semibold text-primary underline underline-offset-4">Ver solo los no leídos</a>
+          ) : null}
         </div>
         <div className="rounded-lg border border-outline-variant bg-surface-container p-5">
           <p className="text-xs uppercase text-on-surface-variant">Página actual</p>
@@ -250,22 +309,30 @@ export default async function NotificacionesPage({
           </div>
         </div>
 
-        <form className="mt-4 flex flex-wrap items-end gap-3">
-          {params.estado && <input type="hidden" name="estado" value={params.estado} />}
-          <label className="min-w-0 flex-1 text-sm font-medium text-on-surface">
-            Tipo de aviso
-            <select name="evento" defaultValue={params.evento ?? ""} className="mt-2 min-h-11 w-full rounded-lg border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface">
-              <option value="">Todos los tipos</option>
-              {allEventTypes.map((eventType) => <option key={eventType.slug} value={eventType.slug}>{eventType.label}</option>)}
-            </select>
-          </label>
-          <button className="rounded-lg border border-primary px-4 py-2 text-sm font-semibold text-primary">Filtrar avisos</button>
-          {params.evento && <Link href={params.estado === "no-leidas" ? "/notificaciones?estado=no-leidas" : "/notificaciones"} className="inline-flex min-h-11 items-center px-2 text-sm text-primary underline underline-offset-4">Quitar filtro</Link>}
-        </form>
+        {typeCounts.length ? (
+          <nav aria-label="Avisos por tipo" className="mt-4">
+            <p className="text-xs font-semibold uppercase text-on-surface-variant">Por tipo</p>
+            <ul className="mt-2 flex flex-wrap gap-2">
+              <li>
+                <a href={typeHref()} aria-current={!params.evento ? "true" : undefined} className={`inline-flex min-h-11 items-center gap-2 rounded-full border px-3 text-sm font-semibold ${!params.evento ? "border-primary bg-primary-container text-on-primary-container" : "border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary"}`}>
+                  Todos <span className="text-xs font-bold">{summaryRows.length}<span className="sr-only"> avisos</span></span>
+                </a>
+              </li>
+              {typeCounts.map(([slug, counts]) => (
+                <li key={slug}>
+                  <a href={typeHref(slug)} aria-current={params.evento === slug ? "true" : undefined} className={`inline-flex min-h-11 items-center gap-2 rounded-full border px-3 text-sm font-semibold ${params.evento === slug ? "border-primary bg-primary-container text-on-primary-container" : "border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary"}`}>
+                    {typeLabel(slug)} <span className="text-xs font-bold">{counts.total}<span className="sr-only"> avisos</span></span>
+                    {counts.unread ? <span className="rounded-full bg-primary px-1.5 text-xs font-bold text-on-primary"><span className="sr-only">, </span>{counts.unread} sin leer</span> : null}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </nav>
+        ) : null}
 
         {error ? (
           <p role="alert" className="mt-4 rounded border border-error/40 bg-error-container/20 p-3 text-sm text-on-error-container">
-            No se pudieron consultar tus notificaciones. Actualiza la pagina en unos segundos.
+            No se pudieron consultar tus notificaciones. Actualiza la página en unos segundos.
           </p>
         ) : null}
 
@@ -276,13 +343,18 @@ export default async function NotificacionesPage({
             </p>
           ) : null}
 
-          {items.map((item) => (
+          {itemsByDay.map((group) => (
+            <section key={group.key} aria-labelledby={`dia-${group.key}`} className="space-y-3">
+              <h3 id={`dia-${group.key}`} className="pt-2 text-xs font-semibold uppercase tracking-wide text-on-surface-variant">
+                {group.label} · {group.items.length} {group.items.length === 1 ? "aviso" : "avisos"}
+              </h3>
+          {group.items.map((item) => (
             <article key={item.id} className="rounded border border-outline-variant bg-surface p-4">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-semibold text-on-surface">{item.title}</h3>
+                  <h4 className="text-sm font-semibold text-on-surface">{item.title}</h4>
                   <p className="mt-1 text-xs text-on-surface-variant">
-                    {eventLabels.get(item.event_type) ?? fallbackEventLabels[item.event_type] ?? "Notificación institucional"} · {new Date(item.created_at).toLocaleString("es-MX")}
+                    {typeLabel(item.event_type)} · {new Date(item.created_at).toLocaleTimeString("es-MX", { hour: "numeric", minute: "2-digit", timeZone: "America/Ciudad_Juarez" })}
                   </p>
                 </div>
                 <span className={`rounded px-2 py-1 text-xs font-semibold uppercase ${item.is_read ? "bg-surface-container-highest text-on-surface-variant" : "bg-primary-container text-on-primary-container"}`}>
@@ -298,16 +370,18 @@ export default async function NotificacionesPage({
                     {item.is_read ? "Marcar como no leída" : "Marcar como leída"}
                   </button>
                 </form>
-                {notificationTarget(item) ? (
+                {notificationTarget(item, profile.role) ? (
                   <Link
-                    href={notificationTarget(item)!}
-                    className="rounded bg-primary-container px-3 py-2 text-xs font-semibold text-on-primary-container hover:bg-primary"
+                    href={notificationTarget(item, profile.role)!}
+                    className="inline-flex min-h-11 items-center rounded bg-primary-container px-4 text-xs font-semibold text-on-primary-container hover:bg-primary"
                   >
-                    Abrir tramite
+                    Abrir trámite
                   </Link>
                 ) : null}
               </div>
             </article>
+          ))}
+            </section>
           ))}
 
           {totalPages > 1 ? (
@@ -316,7 +390,7 @@ export default async function NotificacionesPage({
                 href={pageHref(Math.max(1, currentPage - 1))}
                 aria-disabled={currentPage === 1}
                 tabIndex={currentPage === 1 ? -1 : undefined}
-                className={`rounded border px-3 py-2 text-xs font-semibold ${currentPage === 1 ? "pointer-events-none border-outline-variant/40 text-on-surface-variant/40" : "border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary"}`}
+                className={`inline-flex min-h-11 items-center rounded border px-4 text-xs font-semibold ${currentPage === 1 ? "pointer-events-none border-outline-variant/40 text-on-surface-variant/40" : "border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary"}`}
               >
                 Anteriores
               </Link>
@@ -327,7 +401,7 @@ export default async function NotificacionesPage({
                 href={pageHref(Math.min(totalPages, currentPage + 1))}
                 aria-disabled={currentPage === totalPages}
                 tabIndex={currentPage === totalPages ? -1 : undefined}
-                className={`rounded border px-3 py-2 text-xs font-semibold ${currentPage === totalPages ? "pointer-events-none border-outline-variant/40 text-on-surface-variant/40" : "border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary"}`}
+                className={`inline-flex min-h-11 items-center rounded border px-4 text-xs font-semibold ${currentPage === totalPages ? "pointer-events-none border-outline-variant/40 text-on-surface-variant/40" : "border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary"}`}
               >
                 Siguientes
               </Link>
@@ -358,13 +432,13 @@ export default async function NotificacionesPage({
                     ) : null}
                   </div>
                 </div>
-                <div className="mt-3 flex flex-wrap gap-4 text-xs text-on-surface-variant">
-                  <label className="inline-flex items-center gap-2">
-                    <input name="in_app" type="checkbox" defaultChecked={preference?.in_app ?? defaultInApp} />
+                <div className="mt-2 flex flex-wrap gap-x-4 text-sm text-on-surface-variant">
+                  <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 pr-2">
+                    <input name="in_app" type="checkbox" className="size-5 accent-[var(--primary)]" defaultChecked={preference?.in_app ?? defaultInApp} />
                     En el portal
                   </label>
-                  <label className="inline-flex items-center gap-2">
-                    <input name="email" type="checkbox" defaultChecked={preference?.email ?? defaultEmail} />
+                  <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 pr-2">
+                    <input name="email" type="checkbox" className="size-5 accent-[var(--primary)]" defaultChecked={preference?.email ?? defaultEmail} />
                     Correo electrónico
                   </label>
                 </div>
@@ -410,8 +484,8 @@ export default async function NotificacionesPage({
                 <p className="mt-2 text-2xl font-bold text-on-surface">{Number(item.total).toLocaleString("es-MX")}</p>
                 <p className="mt-1 text-xs text-on-surface-variant">
                   {item.oldest_scheduled_at
-                    ? `Mas antiguo: ${new Date(item.oldest_scheduled_at).toLocaleString("es-MX")}`
-                    : "Sin programacion pendiente"}
+                    ? `Más antiguo: ${new Date(item.oldest_scheduled_at).toLocaleString("es-MX")}`
+                    : "Sin programación pendiente"}
                 </p>
                 {item.last_error ? (
                   <p className="mt-2 break-words text-xs text-error">{item.last_error}</p>

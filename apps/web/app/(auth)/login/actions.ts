@@ -13,13 +13,13 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
  */
 export async function signInWithDemoRole(role: string): Promise<{ error: string } | void> {
   if (!isDemoLoginEnabled()) {
-    return { error: "El acceso de demostracion esta desactivado en este entorno." };
+    return { error: "El acceso de demostración está desactivado en este entorno." };
   }
 
   // Una Server Action es alcanzable por POST directo, no solo desde la UI:
   // la lista permitida se comprueba aqui, no en el cliente.
   if (!isUserRole(role) || !DEMO_QUICK_ACCESS_ROLES.includes(role)) {
-    return { error: "Rol de demostracion no valido." };
+    return { error: "Rol de demostración no válido." };
   }
 
   const account = getDemoAccount(role);
@@ -31,7 +31,7 @@ export async function signInWithDemoRole(role: string): Promise<{ error: string 
   });
 
   if (error) {
-    return { error: "La cuenta de demostracion no esta disponible. Intenta con tus credenciales." };
+    return { error: "La cuenta de demostración no está disponible. Intenta con tus credenciales." };
   }
 
   await supabase.rpc("log_auth_event" as "get_teacher_directory", { p_action: "AUTH_LOGIN" } as never);

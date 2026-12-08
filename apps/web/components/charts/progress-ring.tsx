@@ -49,7 +49,7 @@ export function ProgressRing({
           }}
         />
       ) : null}
-      <text x={22} y={22} dy={4} textAnchor="middle" fill="var(--on-surface)" fontSize={11} fontWeight={800}>
+      <text x={22} y={22} dy={4} textAnchor="middle" fill="var(--on-surface)" fontSize={12} fontWeight={800}>
         {percent}%
       </text>
     </svg>

@@ -17,26 +17,23 @@ Documentacion funcional reciente:
 - [Auditoria de validaciones de formularios](docs/AUDITORIA_VALIDACIONES_FORMULARIOS_2026-07-06.md): reglas de modalidad, evidencia, incidencias y checks de base de datos.
 - [Auditoria de cambios de modulos en produccion](docs/AUDITORIA_CAMBIOS_MODULOS_PRODUCCION.md).
 - [Auditoria funcional de tutorias](docs/AUDITORIA_FUNCIONAL_MODULOS_TUTORIAS.md).
+- [Requerimientos de infraestructura para el despliegue en la UTCJ](docs/REQUERIMIENTOS_INFRAESTRUCTURA_DESPLIEGUE_UTCJ.md): arquitectura, puertos, DNS, firewall, hardware, software, Supabase, GitHub, LDAP, seguridad, respaldos, instalacion y checklist para el Departamento de Sistemas. El `.docx` se regenera en dos pasos: `python scripts/build_infra_requirements_docx.py` arma el documento y `pwsh scripts/finalize_infra_docx.ps1` resuelve el indice automatico con Word y exporta el PDF. Para revisar la maquetacion: `python scripts/audit_docx_pagination.py <pdf>`.
 
 ## Inicio rápido
 
-```bash
+SyncUT corre completo en un equipo anfitrión (Supabase local en Docker + Next.js)
+y se comparte por la red local; ya no se despliega en Vercel ni usa Supabase en
+la nube. Guía: [docs/CORRER_EN_LAN.md](docs/CORRER_EN_LAN.md).
+
+```powershell
 pnpm install
-Copy-Item .env.example .env.local
-pnpm dev
+pwsh scripts/lan/firewall-lan.ps1   # una vez, como administrador
+pwsh scripts/lan/start-lan.ps1      # o: pnpm lan
 ```
 
-Variables mínimas:
-
-```env
-NEXT_PUBLIC_SUPABASE_URL=
-NEXT_PUBLIC_SUPABASE_ANON_KEY=
-NEXT_PUBLIC_APP_URL=http://localhost:3000
-```
-
-En producción, la URL canónica es `https://syncut.click`. Configura
-`NEXT_PUBLIC_APP_URL=https://syncut.click` en Vercel; `localhost` se reserva
-únicamente para desarrollo local.
+El script genera `apps/web/.env.local` y `supabase/.env`, levanta Supabase,
+compila si hace falta y muestra la dirección para los demás equipos
+(`http://<IP>:3000`).
 
 ## Calidad
 

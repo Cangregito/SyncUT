@@ -1,9 +1,11 @@
 import { FaqBrowser } from "@/components/chatbot/faq-browser";
+import { LumiMarkdown } from "@/components/chatbot/lumi-markdown";
 import { SubmitButton } from "@/components/forms/submit-button";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { Tables } from "@plataforma/types";
 
+import { feedbackUrl } from "@/lib/action-feedback";
 import { hasPermission } from "@/lib/auth/roles";
 import { DonutChart } from "@/components/charts/donut-chart";
 import { StackedBar } from "@/components/charts/stacked-bar";
@@ -20,11 +22,16 @@ function normalize(value: string) {
   return value
     .toLowerCase()
     .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "");
+    .replace(/[\u0300-\u036f]/g, "")
+    // Las preguntas guardadas llevan signos (¿Cómo…?); quien escribe muchas veces no.
+    .replace(/[¿?¡!.,;:]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function findFaqMatch(message: string, faqs: FaqRow[]) {
   const text = normalize(message);
+  if (!text) return undefined;
   return [...faqs]
     .sort((a, b) => a.priority - b.priority)
     .find((faq) => {
@@ -132,7 +139,7 @@ async function sendMessage(formData: FormData) {
         trigger_message_id: userMessage?.id ?? null,
         reason: "policy_case",
         priority: "medium",
-        notes: `FAQ requiere atencion humana: ${match.question}`,
+        notes: `FAQ requiere atención humana: ${match.question}`,
       });
 
       await supabase.rpc("emit_notification", {
@@ -171,7 +178,7 @@ async function sendMessage(formData: FormData) {
         trigger_message_id: userMessage?.id ?? null,
         reason: "policy_case",
         priority: "medium",
-        notes: `FAQ requiere atencion humana: ${match.question}`,
+        notes: `FAQ requiere atención humana: ${match.question}`,
       });
       await supabase.rpc("emit_notification", {
         p_user_id: profile.id,
@@ -201,7 +208,7 @@ async function sendMessage(formData: FormData) {
       conversation_id: conversationId,
       sender_type: "system",
       sender_ref: "syncut",
-      content: "No existe una respuesta publicada para esta consulta. Se registro escalamiento para atencion humana.",
+      content: "No existe una respuesta publicada para esta consulta. Se registró escalamiento para atención humana.",
       is_escalation_trigger: true,
     });
 
@@ -248,8 +255,8 @@ async function closeConversation(formData: FormData) {
   const resolved = String(formData.get("resolved") ?? "") === "true";
   const comment = String(formData.get("comment") ?? "").trim();
 
-  if (!conversationId || rating < 1 || rating > 5) {
-    return;
+  if (!conversationId || !Number.isInteger(rating) || rating < 1 || rating > 5) {
+    redirect(feedbackUrl("/chatbot", "error", "Elige una calificación del 1 al 5 antes de cerrar la conversación."));
   }
 
   await supabase.from("chatbot_feedback").insert({
@@ -317,12 +324,12 @@ async function resolveHandoff(formData: FormData) {
 
   const profile = await requireProfile();
   if (!hasPermission(profile.role, "chatbot:manage")) {
-    redirect("/chatbot?error=No tienes permiso para atender escalaciones.");
+    redirect(feedbackUrl("/chatbot", "error", "No tienes permiso para atender escalaciones."));
   }
 
   const id = String(formData.get("id") ?? "");
   if (!id) {
-    redirect("/chatbot?error=Escalacion no valida.");
+    redirect(feedbackUrl("/chatbot", "error", "Escalación no válida."));
   }
 
   const supabase = await createSupabaseServerClient();
@@ -338,11 +345,11 @@ async function resolveHandoff(formData: FormData) {
 
   if (error) {
     console.error("resolveHandoff", error);
-    redirect("/chatbot?error=No pudimos cerrar la escalacion.");
+    redirect(feedbackUrl("/chatbot", "error", "No pudimos cerrar la escalación."));
   }
 
   revalidatePath("/chatbot");
-  redirect("/chatbot?exito=Escalacion marcada como atendida.");
+  redirect(feedbackUrl("/chatbot", "exito", "Escalación marcada como atendida."));
 }
 
 export default async function ChatbotPage({
@@ -464,13 +471,13 @@ export default async function ChatbotPage({
         </p>
       </header>
 
-      <div className="grid items-start gap-6 lg:grid-cols-[1.5fr_1fr]">
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[1.5fr_1fr]">
         <section className="overflow-hidden rounded-2xl border border-outline-variant bg-surface-container shadow-sm">
           <div className="border-b border-outline-variant bg-gradient-to-r from-primary-container/70 to-tertiary-container/40 p-5">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-sm font-semibold text-on-surface">Tu conversación con Lumi</h2>
             {conversation ? (
-              <span className="rounded bg-surface-container-highest px-2 py-1 text-[10px] font-semibold uppercase text-primary">
+              <span className="rounded bg-surface-container-highest px-2 py-1 text-xs font-semibold uppercase text-primary">
                 {conversation.status === "escalated" ? "Atención solicitada" : conversation.status === "closed" ? "Finalizada" : "En curso"}
               </span>
             ) : null}
@@ -500,8 +507,12 @@ export default async function ChatbotPage({
                         : "mr-auto rounded-bl-sm border border-outline-variant bg-surface text-on-surface shadow-sm"
                     }`}
                   >
-                    <p className="text-[10px] font-semibold uppercase tracking-wider opacity-70">{message.sender_type === "user" ? "Tú" : message.sender_type === "system" ? "SyncUT" : "Lumi · IA"}</p>
-                    <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed">{message.content}</p>
+                    <p className="text-xs font-semibold uppercase tracking-wider opacity-70">{message.sender_type === "user" ? "Tú" : message.sender_type === "system" ? "SyncUT" : "Lumi · IA"}</p>
+                    {message.sender_type === "user" ? (
+                      <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed">{message.content}</p>
+                    ) : (
+                      <LumiMarkdown content={message.content} />
+                    )}
                   </div>
                 ))}
               </div>
@@ -523,11 +534,17 @@ export default async function ChatbotPage({
                 </form>
               ) : null}
 
-              <form action={closeConversation} className="mt-4 rounded border border-outline-variant bg-surface p-3">
+              {/* Bajos (auditoria UX 2026-12-06): el panel aparecia antes de la
+                  primera pregunta y con "5 · Muy útil" ya elegido. Ahora espera a
+                  que haya algo que evaluar, va plegado y la nota la elige el alumno. */}
+              {conversation.status !== "closed" && messages.some((message) => message.sender_type === "user") ? (
+              <details className="mt-4 rounded border border-outline-variant bg-surface p-3">
+                <summary className="flex min-h-11 cursor-pointer items-center text-sm font-semibold text-on-surface">Terminar y calificar la conversación</summary>
+              <form action={closeConversation} className="mt-2">
                 <input type="hidden" name="conversation_id" value={conversation.id} />
-                <p className="text-xs font-semibold uppercase text-on-surface-variant">Cerrar y evaluar</p>
-                <div className="mt-3 grid gap-2 sm:grid-cols-[180px_1fr]">
-                  <select aria-label="Calificación de la respuesta" name="rating" className="rounded border border-outline-variant bg-surface-container px-3 py-2 text-sm text-on-surface" defaultValue="5">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-[200px_1fr]">
+                  <select aria-label="¿Qué tan útil fue Lumi?" name="rating" required className="rounded border border-outline-variant bg-surface-container px-3 py-2 text-sm text-on-surface" defaultValue="">
+                    <option value="" disabled>¿Qué tan útil fue?</option>
                     <option value="5">5 · Muy útil</option>
                     <option value="4">4 · Útil</option>
                     <option value="3">3 · Regular</option>
@@ -537,14 +554,16 @@ export default async function ChatbotPage({
                   <input aria-label="Comentario sobre la respuesta (opcional)" name="comment" placeholder="Comentario opcional" className="rounded border border-outline-variant bg-surface-container px-3 py-2 text-sm text-on-surface" />
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
-                  <button name="resolved" value="true" className="rounded border border-primary px-3 py-2 text-xs font-semibold text-primary">
+                  <button name="resolved" value="true" className="min-h-11 rounded border border-primary px-3 py-2 text-xs font-semibold text-primary">
                     Resuelto
                   </button>
-                  <button name="resolved" value="false" className="rounded border border-error px-3 py-2 text-xs font-semibold text-error">
+                  <button name="resolved" value="false" className="min-h-11 rounded border border-error px-3 py-2 text-xs font-semibold text-error">
                     No resuelto
                   </button>
                 </div>
               </form>
+              </details>
+              ) : null}
             </>
           )}
           </div>
@@ -578,18 +597,18 @@ export default async function ChatbotPage({
 
           {canAttendHandoffs ? (
             <section className="rounded-lg border border-outline-variant bg-surface-container p-5">
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-primary">Lumi en números · 30 días</p>
+              <p className="text-xs font-semibold uppercase tracking-wide text-primary">Lumi en números · 30 días</p>
               <h2 className="text-sm font-bold text-on-surface">Cómo se resuelven las consultas</h2>
               <div className="mt-4">
                 <DonutChart slices={resolutionSlices} centerLabel="conversaciones" size={120} emptyLabel="Sin conversaciones en los últimos 30 días." />
               </div>
               <div className="mt-5 grid grid-cols-2 gap-3">
                 <div className="rounded border border-outline-variant bg-surface p-3">
-                  <p className="text-[10px] font-semibold uppercase text-on-surface-variant">Confianza media</p>
+                  <p className="text-xs font-semibold uppercase text-on-surface-variant">Confianza media</p>
                   <p className="mt-1 text-2xl font-black text-on-surface">{averageConfidence === null ? "—" : averageConfidence.toFixed(2)}</p>
                 </div>
                 <div className="rounded border border-outline-variant bg-surface p-3">
-                  <p className="text-[10px] font-semibold uppercase text-on-surface-variant">Mensajes por charla</p>
+                  <p className="text-xs font-semibold uppercase text-on-surface-variant">Mensajes por charla</p>
                   <p className="mt-1 text-2xl font-black text-on-surface">{conversationStats.length ? averageMessages.toFixed(1) : "—"}</p>
                 </div>
               </div>
@@ -597,7 +616,7 @@ export default async function ChatbotPage({
               <div className="mt-5 border-t border-outline-variant pt-4">
                 <div className="flex items-baseline justify-between gap-2">
                   <h3 className="text-xs font-bold text-on-surface">Escalaciones por motivo</h3>
-                  <span className="text-[11px] text-on-surface-variant">{attendedHandoffs} atendidas de {handoffStats.length}</span>
+                  <span className="text-xs text-on-surface-variant">{attendedHandoffs} atendidas de {handoffStats.length}</span>
                 </div>
                 {handoffReasons.length === 0 ? (
                   <p className="mt-2 text-xs text-on-surface-variant">Ninguna consulta necesitó atención humana en el periodo.</p>

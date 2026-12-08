@@ -10,6 +10,8 @@
   "type": "module",
   "scripts": {
     "dev": "turbo run dev",
+    "lan": "pwsh scripts/lan/start-lan.ps1",
+    "lan:firewall": "pwsh scripts/lan/firewall-lan.ps1",
     "build": "turbo run build",
     "stats:generate": "node scripts/generate-git-stats.js",
     "test": "turbo run test",

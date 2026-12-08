@@ -308,9 +308,9 @@ export function ExecutiveDashboardPage() {
 
   const healthRadarData = [
     { name: "Citas", score: liveStats.upcomingAppointments > 0 ? 100 : 60 },
-    { name: "Tramites", score: liveStats.pendingJustifications > 0 ? 60 : 100 },
+    { name: "Trámites", score: liveStats.pendingJustifications > 0 ? 60 : 100 },
     { name: "Incidencias", score: liveStats.overdueIncidents > 0 ? 35 : 100 },
-    { name: "Comunicacion", score: liveStats.unreadNotifications + liveStats.pendingEmails > 0 ? 70 : 100 },
+    { name: "Comunicación", score: liveStats.unreadNotifications + liveStats.pendingEmails > 0 ? 70 : 100 },
   ];
 
   return (
@@ -331,7 +331,7 @@ export function ExecutiveDashboardPage() {
             <CardTitle className="flex items-center gap-2 font-headline font-bold text-on-surface">
               <Sparkles className="h-4 w-4 text-primary" /> Salud general del proyecto
             </CardTitle>
-            <CardDescription className="text-on-surface-variant text-xs">Lectura operacional desde Supabase: carga abierta, SLA y colas activas.</CardDescription>
+            <CardDescription className="text-on-surface-variant text-xs">Lectura operacional desde Supabase: carga abierta, plazos y colas activas.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="flex items-center justify-between text-sm text-on-surface font-medium">
@@ -363,18 +363,18 @@ export function ExecutiveDashboardPage() {
                 </div>
               </div>
               <div className="rounded-lg border border-outline-variant bg-surface-container-low p-4">
-                <p className="mb-2 text-xs font-semibold text-on-surface-variant uppercase tracking-wider">Health score ejecutivo</p>
+                <p className="mb-2 text-xs font-semibold text-on-surface-variant uppercase tracking-wider">Índice de salud del proyecto</p>
                 <div className="h-[180px]">
                   <ResponsiveContainer width="100%" height="100%">
                     <RadarChart data={healthRadarData}>
                       <PolarGrid stroke="var(--outline-variant, #e4e4e7)" />
-                      <PolarAngleAxis dataKey="name" tick={{ fill: "var(--on-surface-variant, #71717a)", fontSize: 11 }} />
+                      <PolarAngleAxis dataKey="name" tick={{ fill: "var(--on-surface-variant, #71717a)", fontSize: 12 }} />
                       <Radar dataKey="score" stroke="var(--color-primary, #3b82f6)" fill="var(--color-primary, #3b82f6)" fillOpacity={0.25} />
                       <Tooltip />
                     </RadarChart>
                   </ResponsiveContainer>
                 </div>
-                <Badge variant={healthScore > 75 ? "success" : "warning"}>Score: {healthScore}/100</Badge>
+                <Badge variant={healthScore > 75 ? "success" : "warning"}>Índice: {healthScore}/100</Badge>
               </div>
             </div>
           </CardContent>
@@ -408,7 +408,7 @@ export function ExecutiveDashboardPage() {
               ) : (
                 <ul className="mt-1 space-y-1 text-xs text-on-surface-variant font-mono">
                   {liveStats.overdueIncidents > 0 ? (
-                    <li>SLA vencido en incidencias: {liveStats.overdueIncidents}</li>
+                    <li>Incidencias fuera de plazo: {liveStats.overdueIncidents}</li>
                   ) : null}
                   {liveStats.pendingJustifications > 0 ? (
                     <li>Justificaciones por revisar: {liveStats.pendingJustifications}</li>
@@ -460,7 +460,7 @@ export function ExecutiveDashboardPage() {
             <CardDescription className="text-on-surface-variant text-xs">Timeline ejecutivo horizontal con estado y dependencias.</CardDescription>
           </CardHeader>
           <CardContent>
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto rounded-lg focus-visible:outline-2 focus-visible:outline-primary" tabIndex={0} role="region" aria-label="Línea de tiempo de sprints (desplázala con las flechas)">
               <div className="flex min-w-[620px] gap-3 pb-2">
                 {sprints.map((sprint) => (
                   <div
@@ -519,7 +519,7 @@ export function ExecutiveDashboardPage() {
                   <summary className="cursor-pointer list-none">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <p className="text-[11px] font-semibold uppercase tracking-wider text-primary">{module.squadLabel}</p>
+                        <p className="text-xs font-semibold uppercase tracking-wider text-primary">{module.squadLabel}</p>
                         <p className="mt-1 font-semibold text-on-surface text-base">{module.name}</p>
                         <p className="mt-1 text-xs text-on-surface-variant leading-relaxed">
                           {module.description}
@@ -550,7 +550,7 @@ export function ExecutiveDashboardPage() {
                       </div>
                       <Progress value={interactionProgress} indicatorClassName="bg-primary" />
                     </div>
-                    <p className="mt-3 text-[11px] text-on-surface-variant">
+                    <p className="mt-3 text-xs text-on-surface-variant">
                       Última actividad:{" "}
                       <span className="font-semibold text-on-surface">
                         {module.lastActivity
@@ -559,7 +559,7 @@ export function ExecutiveDashboardPage() {
                       </span>
                     </p>
                     {module.lastActivity ? (
-                      <p className="mt-1 line-clamp-2 text-[11px] text-on-surface-variant">
+                      <p className="mt-1 line-clamp-2 text-xs text-on-surface-variant">
                         {module.lastActivity.title}
                       </p>
                     ) : null}
@@ -568,7 +568,7 @@ export function ExecutiveDashboardPage() {
                     </p>
                     <div className="mt-3 flex flex-wrap gap-1">
                       {(module.contributors.length > 0 ? module.contributors : ["Sin autor detectado"]).slice(0, 4).map((name) => (
-                        <span key={name} className="rounded bg-surface-container-highest px-2 py-1 text-[10px] font-semibold text-on-surface-variant">
+                        <span key={name} className="rounded bg-surface-container-highest px-2 py-1 text-xs font-semibold text-on-surface-variant">
                           {name}
                         </span>
                       ))}
@@ -625,7 +625,7 @@ export function ExecutiveDashboardPage() {
             <CardTitle className="font-headline font-bold text-on-surface">Panel de responsables</CardTitle>
             <CardDescription className="text-on-surface-variant text-xs">Contribuciones, progreso y estado por desarrollador.</CardDescription>
           </CardHeader>
-          <CardContent className="overflow-x-auto">
+          <CardContent className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-primary" tabIndex={0} role="region" aria-label="Tabla de responsables (desplázala con las flechas)">
             <table className="w-full min-w-[500px] text-left text-xs">
               <thead className="text-on-surface-variant font-semibold">
                 <tr className="border-b border-outline-variant">
@@ -643,7 +643,7 @@ export function ExecutiveDashboardPage() {
                   <tr key={person.name} className="border-b border-outline-variant last:border-0 hover:bg-surface-container-high/40 transition-colors">
                     <td className="py-2.5">
                       <div className="flex items-center gap-2 font-medium text-on-surface">
-                        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-primary-container text-on-primary-container text-[10px] font-bold">
+                        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-primary-container text-on-primary-container text-xs font-bold">
                           {person.name
                             .split(" ")
                             .map((n) => n[0])
@@ -685,7 +685,7 @@ export function ExecutiveDashboardPage() {
                   <p className="font-semibold text-sm text-on-surface">{item.title}</p>
                   <Badge variant={item.priority === "Alta" ? "danger" : "warning"}>{item.priority}</Badge>
                 </div>
-                <p className="text-[11px] text-on-surface-variant">Impacto: {item.impact} · Responsable: {item.owner} · Esfuerzo: {item.effort}</p>
+                <p className="text-xs text-on-surface-variant">Impacto: {item.impact} · Responsable: {item.owner} · Esfuerzo: {item.effort}</p>
                 <p className="mt-1.5 text-xs leading-normal text-on-surface">{item.recommendation}</p>
               </div>
             ))}
@@ -701,7 +701,7 @@ export function ExecutiveDashboardPage() {
           </CardHeader>
           <CardContent className="space-y-3">
             {risks.map((item) => {
-              const variant = item.severity === "Critico" ? "danger" : item.severity === "Medio" ? "warning" : "success";
+              const variant = item.severity === "Crítico" ? "danger" : item.severity === "Medio" ? "warning" : "success";
               return (
                 <div key={item.risk} className="rounded-lg border border-outline-variant bg-surface-container-low p-3">
                   <div className="mb-2 flex items-center justify-between gap-2">
@@ -731,8 +731,8 @@ export function ExecutiveDashboardPage() {
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={gitStats.commitsBySquad}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--outline-variant, #e4e4e7)" />
-                  <XAxis dataKey="squad" stroke="var(--on-surface-variant, #71717a)" tick={{ fontSize: 9 }} />
-                  <YAxis stroke="var(--on-surface-variant, #71717a)" tick={{ fontSize: 10 }} />
+                  <XAxis dataKey="squad" stroke="var(--on-surface-variant, #71717a)" tick={{ fontSize: 12 }} />
+                  <YAxis stroke="var(--on-surface-variant, #71717a)" tick={{ fontSize: 12 }} />
                   <Tooltip />
                   <Bar dataKey="progreso" fill="var(--color-primary, #3b82f6)" radius={[4, 4, 0, 0]} />
                 </BarChart>
@@ -743,8 +743,8 @@ export function ExecutiveDashboardPage() {
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={gitStats.commitsByWeek}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--outline-variant, #e4e4e7)" />
-                  <XAxis dataKey="week" stroke="var(--on-surface-variant, #71717a)" tick={{ fontSize: 10 }} />
-                  <YAxis stroke="var(--on-surface-variant, #71717a)" tick={{ fontSize: 10 }} />
+                  <XAxis dataKey="week" stroke="var(--on-surface-variant, #71717a)" tick={{ fontSize: 12 }} />
+                  <YAxis stroke="var(--on-surface-variant, #71717a)" tick={{ fontSize: 12 }} />
                   <Tooltip />
                   <Line dataKey="commits" stroke="var(--color-tertiary, #10b981)" strokeWidth={2} dot={{ r: 3 }} />
                 </LineChart>
@@ -755,8 +755,8 @@ export function ExecutiveDashboardPage() {
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={sprints}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--outline-variant, #e4e4e7)" />
-                  <XAxis dataKey="name" stroke="var(--on-surface-variant, #71717a)" tick={{ fontSize: 8 }} />
-                  <YAxis stroke="var(--on-surface-variant, #71717a)" tick={{ fontSize: 10 }} />
+                  <XAxis dataKey="name" stroke="var(--on-surface-variant, #71717a)" tick={{ fontSize: 12 }} />
+                  <YAxis stroke="var(--on-surface-variant, #71717a)" tick={{ fontSize: 12 }} />
                   <Tooltip />
                   <Area dataKey="done" name="Cerradas" stroke="var(--color-primary, #3b82f6)" fill="var(--color-primary-container, #dbeafe)" fillOpacity={0.4} />
                 </AreaChart>
@@ -767,7 +767,7 @@ export function ExecutiveDashboardPage() {
               <ResponsiveContainer width="100%" height="100%">
                 <RadarChart data={healthRadarData}>
                   <PolarGrid stroke="var(--outline-variant, #e4e4e7)" />
-                  <PolarAngleAxis dataKey="name" tick={{ fill: "var(--on-surface-variant, #71717a)", fontSize: 10 }} />
+                  <PolarAngleAxis dataKey="name" tick={{ fill: "var(--on-surface-variant, #71717a)", fontSize: 12 }} />
                   <Radar dataKey="score" stroke="var(--color-tertiary, #10b981)" fill="var(--color-tertiary, #10b981)" fillOpacity={0.3} />
                   <Tooltip />
                 </RadarChart>
@@ -790,7 +790,7 @@ export function ExecutiveDashboardPage() {
             <Clock3 className="h-3.5 w-3.5 text-primary" /> <span className="font-semibold text-on-surface">Estado:</span> Estable
           </p>
         </div>
-        <div className="mt-3 flex items-center gap-2 text-[11px] border-t border-outline-variant pt-2">
+        <div className="mt-3 flex items-center gap-2 text-xs border-t border-outline-variant pt-2">
           <ArrowUpRight className="h-3.5 w-3.5 text-primary" />
           Tablero de Gobernanza SyncUT · Visualización oficial del avance técnico de los squads.
         </div>

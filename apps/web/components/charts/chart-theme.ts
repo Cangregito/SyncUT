@@ -25,7 +25,7 @@ export const chartTooltipItemStyle: CSSProperties = {
   padding: 0,
 };
 
-export const chartAxisTick = { fill: "var(--on-surface-variant)", fontSize: 11 };
+export const chartAxisTick = { fill: "var(--on-surface-variant)", fontSize: 12 };
 
 export const chartGridStroke = "var(--outline-variant)";
 

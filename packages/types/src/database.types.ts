@@ -1564,12 +1564,29 @@ export type Database = {
         }[]
       }
       has_role: { Args: { allowed_roles: string[] }; Returns: boolean }
+      has_tutoring_link: {
+        Args: { p_student_id: string; p_tutor_id: string }
+        Returns: boolean
+      }
       incident_sla_due_at: {
         Args: {
           p_created_at: string
           p_priority: Database["public"]["Enums"]["incident_priority"]
         }
         Returns: string
+      }
+      incident_metrics: {
+        Args: never
+        Returns: {
+          age_2_to_7d: number
+          age_7_to_14d: number
+          age_over_14d: number
+          age_under_2d: number
+          overdue: number
+          priority: Database["public"]["Enums"]["incident_priority"]
+          status: Database["public"]["Enums"]["incident_status"]
+          total: number
+        }[]
       }
       is_admin: { Args: never; Returns: boolean }
       join_tutor_team: {

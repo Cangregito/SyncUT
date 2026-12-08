@@ -1,5 +1,9 @@
-const PRODUCTION_APP_URL = "https://syncut.click";
-
+// URL publica de la app, usada en los enlaces de correo de Auth (confirmar
+// cuenta, recuperar contrasena, invitaciones).
+//
+// En modo LAN no se fija NEXT_PUBLIC_APP_URL en la compilacion: el navegador
+// usa el origen desde el que se abrio la app y el servidor usa SYNCUT_APP_URL,
+// que el script de arranque llena con la IP actual del equipo.
 export function getPublicAppUrl(): string {
   const configuredUrl = process.env.NEXT_PUBLIC_APP_URL?.trim();
 
@@ -7,17 +11,17 @@ export function getPublicAppUrl(): string {
     return configuredUrl.replace(/\/+$/, "");
   }
 
-  const vercelUrl = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() || process.env.VERCEL_URL?.trim();
-
-  if (vercelUrl) {
-    return `https://${vercelUrl.replace(/^https?:\/\//, "").replace(/\/+$/, "")}`;
-  }
-
   if (typeof window !== "undefined") {
     return window.location.origin;
   }
 
-  return PRODUCTION_APP_URL;
+  const serverUrl = process.env.SYNCUT_APP_URL?.trim();
+
+  if (serverUrl) {
+    return serverUrl.replace(/\/+$/, "");
+  }
+
+  return "http://localhost:3000";
 }
 
 export function getAuthRedirectUrl(path = "/auth/callback"): string {

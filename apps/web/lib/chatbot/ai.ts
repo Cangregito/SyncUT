@@ -1,5 +1,11 @@
+import {
+  PLATFORM_RULES,
+  rankKnowledge,
+  stripUngroundedContacts,
+  type KnowledgeEntry,
+} from "./grounding";
+
 type ChatMessage = { sender_type: string; content: string };
-type KnowledgeEntry = { category: string; question: string; answer: string };
 
 type GroqResponse = {
   choices?: Array<{ message?: { content?: string } }>;
@@ -56,18 +62,26 @@ export async function generateAiAnswer({
   if (!apiKey) return null;
 
   const model = process.env.GROQ_MODEL || "openai/gpt-oss-20b";
-  const institutionalContext = knowledge
-    .slice(0, 30)
+  // C4: antes iban las 30 primeras en el orden de la base; ahora, las mas
+  // relacionadas con la pregunta, mas las reglas que la plataforma aplica.
+  // 12 entradas: el plan gratuito de Groq da 8000 tokens por minuto y cada
+  // consulta debe dejar lugar para varias personas a la vez.
+  const institutionalContext = rankKnowledge(question, knowledge, 12)
     .map((entry) => `[${entry.category}] ${entry.question}\n${entry.answer}`)
     .join("\n\n");
+  const platformRules = PLATFORM_RULES.map((rule) => `- ${rule}`).join("\n");
 
   const messages = [
     {
       role: "system",
-      content: `Eres Lumi, asistente virtual de SyncUT. Ayudas a estudiantes y personal con tutorias, citas, justificaciones, incidencias y uso de la plataforma.
-Responde siempre en espanol claro, amable y breve. Usa listas cuando ayuden. No inventes fechas, requisitos, contactos, reglamentos ni decisiones academicas.
-Da prioridad al conocimiento institucional incluido abajo. Si la informacion no aparece o implica una decision humana, dilo con honestidad y recomienda contactar al tutor. No solicites contrasenas, datos medicos ni documentos sensibles.
+      content: `Eres Lumi, asistente virtual de SyncUT. Ayudas a estudiantes y personal con tutorías, citas, justificaciones, incidencias y uso de la plataforma.
+Responde siempre en español claro, amable y breve. Usa listas cuando ayuden.
+Usa solo la información de REGLAS DE SYNCUT y CONOCIMIENTO INSTITUCIONAL. Correos, teléfonos, extensiones, enlaces, edificios, nombres de personas y nombres de sistemas solo puedes darlos si aparecen escritos ahí, copiados tal cual, y solo para el área o persona con la que aparecen (un número sin extensión de esa área no es su teléfono). No describas pasos ni funciones de otros sistemas (SISE, correo institucional) que no estén escritos ahí, ni inventes plazos. Si el dato no está, di que no lo tienes y recomienda preguntar al tutor; nunca lo completes ni des un ejemplo.
+Si la pregunta implica una decisión humana (aprobar, cambiar una calificación, una excepción), explícalo y recomienda al tutor. No solicites contraseñas, datos médicos ni documentos sensibles.
 Usuario: ${userName}.
+
+REGLAS DE SYNCUT (las aplica la plataforma):
+${platformRules}
 
 CONOCIMIENTO INSTITUCIONAL:
 ${institutionalContext || "No hay respuestas institucionales publicadas."}`,
@@ -86,13 +100,30 @@ ${institutionalContext || "No hay respuestas institucionales publicadas."}`,
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ model, messages, temperature: 0.35, max_completion_tokens: 500 }),
+      body: JSON.stringify({
+        model,
+        messages,
+        temperature: 0.2,
+        // gpt-oss razona antes de contestar y ese razonamiento cuenta dentro del
+        // tope: con 500 y esfuerzo normal habia respuestas cortadas o vacias.
+        max_completion_tokens: 900,
+        ...(model.includes("gpt-oss") ? { reasoning_effort: "low" } : {}),
+      }),
       signal: AbortSignal.timeout(12_000),
     });
 
-    if (!response.ok) return null;
+    if (!response.ok) {
+      // 429 = limite por minuto del plan; Lumi cae a sus preguntas frecuentes.
+      console.warn("Lumi: Groq respondió", response.status);
+      return null;
+    }
     const data = (await response.json()) as GroqResponse;
-    const content = data.choices?.[0]?.message?.content?.trim();
+    const raw = data.choices?.[0]?.message?.content?.trim();
+    if (!raw) return null;
+    // Revision determinista: ningun contacto que no este en el material.
+    const reference = [platformRules, institutionalContext, question].join("\n");
+    const { content, removed } = stripUngroundedContacts(raw, reference);
+    if (removed.length > 0) console.warn("Lumi: contactos sin respaldo retirados", removed);
     return content ? { content, model } : null;
   } catch {
     return null;
